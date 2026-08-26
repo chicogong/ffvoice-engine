@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -182,6 +183,15 @@ public:
         return last_inference_time_ms_;
     }
 
+    /** @brief Request cooperative cancellation of the current inference. */
+    void RequestAbort() noexcept;
+
+    /** @brief Clear the cooperative cancellation state before a new inference. */
+    void ResetAbort() noexcept;
+
+    /** @brief Return true if Whisper observed the latest cancellation request. */
+    bool WasLastAborted() const noexcept;
+
     /**
      * @brief Get the model type name string
      * @param type Model type enum
@@ -193,6 +203,8 @@ private:
     WhisperConfig config_;
     std::string last_error_;
     double last_inference_time_ms_ = 0.0;  ///< Last inference time in milliseconds
+    std::atomic<bool> abort_requested_{false};
+    std::atomic<bool> abort_observed_{false};
 
 #ifdef ENABLE_WHISPER
     struct whisper_context* ctx_ = nullptr;
@@ -206,6 +218,9 @@ private:
      * @return Default parameters for whisper_full()
      */
     struct whisper_full_params GetDefaultParams();
+
+    /** @brief C callback used by whisper.cpp to poll cooperative cancellation. */
+    static bool AbortCallback(void* user_data);
 
     /**
      * @brief Load and convert audio file to whisper format

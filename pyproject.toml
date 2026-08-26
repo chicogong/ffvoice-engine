@@ -85,6 +85,9 @@ dev = [
 [project.scripts]
 ffvoice-mcp = "ffvoice.mcp:main"
 
+[tool.setuptools.package-data]
+ffvoice = ["ggml-metal.metal"]
+
 [tool.black]
 line-length = 100
 target-version = ['py310', 'py311', 'py312']

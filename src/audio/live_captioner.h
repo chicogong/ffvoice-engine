@@ -3,10 +3,9 @@
  * @brief Real-time live captioning using VAD segmentation and Whisper ASR
  *
  * LiveCaptioner connects a lock-free ring buffer (for audio ingestion from any
- * thread) to a VAD-driven segmenter and Whisper ASR back-end running on a
- * dedicated worker thread.  Partial captions are emitted at a configurable
- * interval while speech is ongoing; a Final caption is emitted at the end of
- * each detected utterance.
+ * thread) to a VAD-driven segmenter and a bounded, asynchronous Whisper ASR
+ * worker. Partial captions are emitted at a configurable interval while speech
+ * is ongoing; a Final caption is emitted at the end of each detected utterance.
  */
 
 #pragma once
@@ -18,9 +17,14 @@
     #include "utils/ring_buffer.h"
 
     #include <atomic>
+    #include <chrono>
+    #include <condition_variable>
     #include <cstddef>
     #include <cstdint>
+    #include <deque>
     #include <functional>
+    #include <limits>
+    #include <mutex>
     #include <string>
     #include <thread>
     #include <vector>
@@ -66,8 +70,13 @@ struct LiveCaptionerConfig {
     /// Whisper ASR configuration (model path, language, threads, …)
     WhisperConfig whisper;
 
-    /// VAD segmentation configuration (thresholds, min frames, …)
-    VADSegmenter::Config vad;
+    /// VAD configuration; frame counts match LiveCaptioner's 100 ms worker batches.
+    VADSegmenter::Config vad = [] {
+        VADSegmenter::Config config;
+        config.min_speech_frames = 3;   // about 300 ms
+        config.min_silence_frames = 5;  // about 500 ms
+        return config;
+    }();
 
     /// Interval between Partial caption attempts while in speech (ms)
     int partial_interval_ms = 500;
@@ -78,16 +87,19 @@ struct LiveCaptionerConfig {
     /// Ring buffer capacity in samples (default ≈ 3 s at 48 kHz)
     size_t ring_buffer_capacity = 144000;
 
+    /// Maximum queued ASR jobs. In-flight inference is not included.
+    size_t max_pending_inference_jobs = 2;
+
     /// Input audio sample rate (Hz)
     int sample_rate = 48000;
 
-    /// Input audio channel count (1 = mono, 2 = stereo)
+    /// Input audio channel count. The live path currently accepts mono only.
     int channels = 1;
 
     /**
      * @brief Optional VAD probability source.
      *
-     * When set, the worker thread calls this function once per processing
+     * When set, the ingestion worker calls this function once per processing
      * batch to obtain a voice-activity probability in [0, 1].  When nullptr,
      * a built-in RMS-based estimator is used instead.
      */
@@ -99,7 +111,7 @@ struct LiveCaptionerConfig {
     /**
      * @brief Test-seam for the transcription back-end.
      *
-     * When set, the worker thread calls this function instead of
+     * When set, the inference worker calls this function instead of
      * WhisperProcessor::TranscribeBuffer.  Signature mirrors TranscribeBuffer:
      *   bool fn(const int16_t* samples, size_t count, vector<TranscriptionSegment>& out)
      *
@@ -115,10 +127,10 @@ struct LiveCaptionerConfig {
 // ============================================================================
 
 /**
- * @brief Callback type invoked from the worker thread on each caption event.
+ * @brief Callback type invoked from the inference worker on each caption event.
  *
- * @note The callback is called from the internal worker thread; it must be
- *       thread-safe and should return quickly to avoid stalling transcription.
+ * @note The callback is called from the inference worker; it must be
+ *       thread-safe and should return quickly.
  */
 using CaptionCallback = std::function<void(const CaptionEvent&)>;
 
@@ -127,7 +139,7 @@ using CaptionCallback = std::function<void(const CaptionEvent&)>;
 // ============================================================================
 
 /**
- * @brief Real-time live captioning engine.
+ * @brief Live captioning integration built on repeated Whisper inference.
  *
  * Typical usage:
  * @code
@@ -153,9 +165,13 @@ using CaptionCallback = std::function<void(const CaptionEvent&)>;
  * Threading model:
  * - FeedAudio() is the producer; it writes to a lock-free ring buffer and
  *   returns immediately — safe to call from a real-time audio callback.
- * - A single worker thread drains the ring buffer, runs VAD, and serialises
- *   all Whisper calls (whisper_context is not re-entrant).
- * - CaptionCallback is invoked from the worker thread.
+ * - An ingestion worker drains the ring buffer and runs VAD without waiting
+ *   for Whisper inference.
+ * - A separate inference worker serialises all Whisper calls
+ *   (whisper_context is not re-entrant) through a bounded queue.
+ * - CaptionCallback is invoked from the inference worker.
+ * - Partial events still re-transcribe the accumulated utterance. They are
+ *   rolling hypotheses, not a streaming-decoder latency guarantee.
  */
 class LiveCaptioner {
 public:
@@ -190,34 +206,50 @@ public:
      * May be called before or after Initialize(), but must be called before
      * Start() to receive any events.
      *
-     * @param callback Function called from the worker thread on each event.
+     * @param callback Function called from the inference worker on each event.
      */
     void SetCallback(CaptionCallback callback);
 
     /**
-     * @brief Start the worker thread and begin processing audio.
+     * @brief Start the ingestion and inference workers.
      *
      * Initialize() must have succeeded before calling Start().
      *
-     * @return true if the worker thread was successfully launched.
+     * @return true if both workers were successfully launched.
      */
     bool Start();
 
     /**
-     * @brief Stop the worker thread and flush any buffered audio.
+     * @brief Stop both workers and flush accepted audio.
      *
-     * Blocks until the worker thread has joined.  A Final event is emitted for
-     * any audio that was buffered but not yet transcribed at the time Stop() is
-     * called.  Safe to call multiple times.
+     * Blocks until the input ring, VAD state, and queued inference jobs have
+     * drained. Safe to call multiple times.
      */
     void Stop();
+
+    /**
+     * @brief Cancel the current utterance without blocking for in-flight ASR.
+     *
+     * Queued jobs are removed immediately, any in-flight result is suppressed,
+     * and the ingestion worker resets VAD and discards audio already waiting in
+     * the input ring. Audio producers should establish a clear boundary before
+     * feeding the replacement utterance.
+     */
+    void CancelCurrentUtterance();
+
+    /**
+     * @brief Reset session IDs, buffers, and metrics while preserving the model.
+     * @return false if either worker is still running or joinable.
+     */
+    bool Reset();
 
     /**
      * @brief Feed raw audio samples into the ring buffer.
      *
      * Lock-free and non-blocking — safe for real-time audio callbacks.
      * Returns the number of samples actually written; if the ring buffer is
-     * full, the remaining samples are dropped and the caller should retry later.
+     * full, the remaining samples are dropped and counted by
+     * GetSamplesDropped().
      *
      * @param samples Pointer to int16_t PCM samples.
      * @param count   Number of samples (total, not per channel).
@@ -226,7 +258,7 @@ public:
     size_t FeedAudio(const int16_t* samples, size_t count);
 
     /**
-     * @brief Query whether the worker thread is currently running.
+     * @brief Query whether live ingestion is currently running.
      * @return true between a successful Start() and Stop().
      */
     bool IsRunning() const;
@@ -237,6 +269,42 @@ public:
      */
     std::string GetLastError() const;
 
+    /// Total samples offered through FeedAudio() during this instance's lifetime.
+    uint64_t GetSamplesReceived() const;
+
+    /// Samples rejected because the input ring buffer was full.
+    uint64_t GetSamplesDropped() const;
+
+    /// Samples discarded while applying utterance cancellation.
+    uint64_t GetSamplesCancelled() const;
+
+    /// Number of ASR jobs currently waiting behind any in-flight inference.
+    size_t GetInferenceQueueDepth() const;
+
+    /// Highest observed number of queued ASR jobs.
+    size_t GetMaxInferenceQueueDepth() const;
+
+    /// ASR jobs rejected because the bounded inference queue was full.
+    uint64_t GetInferenceJobsDropped() const;
+
+    /// Final ASR jobs rejected because the bounded inference queue was full.
+    uint64_t GetFinalInferenceJobsDropped() const;
+
+    /// Queued or completed ASR jobs suppressed by cancellation.
+    uint64_t GetInferenceJobsCancelled() const;
+
+    /// Duration of the most recently completed ASR inference.
+    uint64_t GetLastInferenceTimeMs() const;
+
+    /// Queue wait of the most recently started ASR job.
+    uint64_t GetLastQueueWaitTimeMs() const;
+
+    /// Highest observed ASR queue wait.
+    uint64_t GetMaxQueueWaitTimeMs() const;
+
+    /// Time from the latest final job enqueue to transcript readiness.
+    uint64_t GetLastFinalLatencyMs() const;
+
 private:
     // -------------------------------------------------------------------------
     // Internal helpers
@@ -246,6 +314,20 @@ private:
      * @brief Worker thread entry point.
      */
     void WorkerLoop();
+
+    /** @brief Serial inference worker entry point. */
+    void InferenceLoop();
+
+    struct InferenceJob {
+        CaptionEventType type;
+        std::vector<int16_t> samples;
+        uint32_t utterance_id;
+        uint64_t generation;
+        std::chrono::steady_clock::time_point enqueued_at;
+    };
+
+    /** @brief Enqueue a bounded inference job without blocking audio ingestion. */
+    bool EnqueueInference(InferenceJob job);
 
     /**
      * @brief Invoke the transcription back-end (test seam or real Whisper).
@@ -283,16 +365,39 @@ private:
     VADSegmenter vad_;                 ///< VAD segmenter
     RingBuffer<int16_t> ring_buffer_;  ///< Lock-free SPSC ring buffer
 
-    std::thread worker_thread_;         ///< Worker thread
-    std::atomic<bool> running_{false};  ///< Signals the worker thread to run
+    std::thread worker_thread_;                   ///< Audio ingestion / VAD worker
+    std::thread inference_thread_;                ///< Serial Whisper inference worker
+    std::atomic<bool> running_{false};            ///< Accepting and draining live input
+    std::atomic<uint64_t> samples_received_{0};   ///< Samples offered by producers
+    std::atomic<uint64_t> samples_dropped_{0};    ///< Samples rejected by a full ring
+    std::atomic<uint64_t> samples_cancelled_{0};  ///< Samples discarded by cancellation
+
+    std::mutex inference_mutex_;
+    std::condition_variable inference_cv_;
+    std::deque<InferenceJob> inference_queue_;
+    bool inference_stopping_ = false;
+    std::atomic<size_t> inference_queue_depth_{0};
+    std::atomic<size_t> max_inference_queue_depth_{0};
+    std::atomic<uint64_t> inference_jobs_dropped_{0};
+    std::atomic<uint64_t> final_inference_jobs_dropped_{0};
+    std::atomic<uint64_t> inference_jobs_cancelled_{0};
+    std::atomic<uint64_t> last_inference_time_ms_{0};
+    std::atomic<uint64_t> last_queue_wait_time_ms_{0};
+    std::atomic<uint64_t> max_queue_wait_time_ms_{0};
+    std::atomic<uint64_t> last_final_latency_ms_{0};
 
     CaptionCallback callback_;  ///< User-supplied caption callback
 
     // Worker-thread-local state (no mutex needed — only touched by worker)
     std::vector<int16_t> accumulation_buffer_;  ///< Accumulates samples during speech
-    uint32_t utterance_id_ = 0;                 ///< Incremented on each Final event
+    uint32_t utterance_id_ = 0;                 ///< ID currently owned by the VAD worker
+    std::atomic<uint32_t> open_utterance_id_{0};
+    std::atomic<uint64_t> generation_{0};
+    uint64_t worker_generation_ = 0;
+    std::atomic<bool> cancel_requested_{false};
 
-    std::atomic<bool> partial_in_flight_{false};  ///< Guard against overlapping partials
+    static constexpr uint32_t kNoPartialJob = std::numeric_limits<uint32_t>::max();
+    std::atomic<uint32_t> partial_job_utterance_{kNoPartialJob};
 };
 
 }  // namespace ffvoice

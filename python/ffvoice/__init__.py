@@ -21,9 +21,20 @@ Example::
         print(f"[{segment.start_ms}ms -> {segment.end_ms}ms] {segment.text}")
 """
 
+import os as _os
+import sys as _sys
+from pathlib import Path as _Path
+
 __version__ = "0.8.3"
 __author__ = "ffvoice-engine contributors"
 __license__ = "MIT"
+
+# whisper.cpp v1.5.4 loads its Metal shader from this environment-controlled
+# resource directory. Wheels place the shader beside this module; preserve an
+# explicit caller override and leave non-macOS environments untouched.
+_metal_shader = _Path(__file__).resolve().parent / "ggml-metal.metal"
+if _sys.platform == "darwin" and _metal_shader.is_file():
+    _os.environ.setdefault("GGML_METAL_PATH_RESOURCES", str(_metal_shader.parent))
 
 # Import native module (built by pybind11 / CMake)
 try:

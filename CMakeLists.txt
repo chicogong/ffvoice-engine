@@ -451,10 +451,22 @@ if(BUILD_PYTHON)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
 
+    if(APPLE AND ENABLE_WHISPER)
+        add_custom_command(TARGET _ffvoice POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${whisper_SOURCE_DIR}/ggml-metal.metal"
+                "$<TARGET_FILE_DIR:_ffvoice>/ggml-metal.metal"
+            COMMENT "Copying whisper.cpp Metal shader beside the Python extension"
+        )
+    endif()
+
     # Install Python module
     install(TARGETS _ffvoice LIBRARY DESTINATION python/ffvoice)
     install(DIRECTORY python/ffvoice/ DESTINATION python/ffvoice
             FILES_MATCHING PATTERN "*.py")
+    if(APPLE AND ENABLE_WHISPER)
+        install(FILES "${whisper_SOURCE_DIR}/ggml-metal.metal" DESTINATION python/ffvoice)
+    endif()
 else()
     message(STATUS "Python bindings: Disabled (use -DBUILD_PYTHON=ON to enable)")
 endif()
@@ -522,6 +534,15 @@ target_include_directories(ffvoice-core
 
 # CLI application
 add_executable(ffvoice apps/cli/main.cpp)
+
+if(APPLE AND ENABLE_WHISPER)
+    add_custom_command(TARGET ffvoice POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${whisper_SOURCE_DIR}/ggml-metal.metal"
+            "$<TARGET_FILE_DIR:ffvoice>/ggml-metal.metal"
+        COMMENT "Copying whisper.cpp Metal shader beside the CLI"
+    )
+endif()
 target_link_libraries(ffvoice PRIVATE ffvoice-core)
 
 # Tests

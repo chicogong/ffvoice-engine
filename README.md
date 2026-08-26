@@ -56,7 +56,7 @@
 | **Cloud cost / 云端费用** — commercial APIs charge per minute ($0.01–0.024/min at scale) | Zero per-minute cost; runs on your own hardware |
 | **Glue code / 胶水代码** — wiring PortAudio + RNNoise + VAD + whisper.cpp + FLAC yourself takes days | All wired together and tested; one SDK |
 | **Offline / 断网场景** — embedded systems, air-gapped environments, poor connectivity | Fully offline; no network dependency |
-| **Low latency / 低延迟** — cloud round-trips add 200–800ms per request | Local inference; < 100ms capture latency |
+| **Local responsiveness / 本地响应** — cloud round-trips add network variance | Capture and inference stay on-device; measure end-to-end latency on your target hardware |
 
 ### What ffvoice does NOT do / 不做什么
 
@@ -85,7 +85,7 @@ ffvoice-engine 是一个**轻量级、高性能的音频处理引擎**，专注�
 
 **vs 商业服务（Azure/Google Cloud Speech）**:
 - ✅ **完全离线** - 无需网络，保护隐私，零 API 费用
-- ✅ **低延迟** - 本地处理，<100ms 音频采集延迟
+- ✅ **本地处理** - 无网络往返；端到端延迟取决于设备、模型与音频长度
 - ✅ **开源免费** - MIT 协议，可商用
 
 **vs FFmpeg 命令行**:
@@ -111,7 +111,7 @@ ffvoice-engine 是一个**轻量级、高性能的音频处理引擎**，专注�
 - ✅ **多格式输出** - WAV、FLAC 无损压缩
 - ✅ **音频增强处理** - 音量归一化、高通滤波、RNNoise 降噪
 - ✅ **离线语音识别** - Whisper ASR (tiny model，纯文本/SRT/VTT/JSON 四种格式，含词级时间戳)
-- ✅ **实时字幕流** - LiveCaptioner 双线程模型，partial/final 字幕事件，边说边出字
+- 🧪 **滚动字幕流** - LiveCaptioner 输出 partial/final 事件；partial 会重复转写累计语音，不等同于增量流式解码
 - ✅ **说话人分离** - Diarizer 离线 diarization（sherpa-onnx），自动标注"谁在何时说话"
 - ✅ **Agent 集成** - CLI + MCP server，AI agent 可直接调用本地离线语音能力
 
@@ -123,10 +123,10 @@ ffvoice-engine 是一个**轻量级、高性能的音频处理引擎**，专注�
 |------|------|
 | 音频采集 / WAV·FLAC 输出 / 音频增强（归一化·高通·RNNoise） | ✅ |
 | 离线语音识别（Whisper ASR — 纯文本 / SRT / VTT / JSON，词级时间戳） | ✅ |
-| 实时字幕流（LiveCaptioner — partial/final 字幕事件） | ✅ |
+| 滚动字幕流（LiveCaptioner — partial/final 字幕事件） | 🧪 实验性；需监控丢样 |
 | 说话人分离（Diarizer — sherpa-onnx，可选 `-DENABLE_DIARIZATION=ON`） | ✅ |
 | Agent 集成（CLI 硬化 + MCP server，5 个工具） | ✅ |
-| 测试：311 C++ 单元测试 + 131 Python 测试，全部通过 | ✅ |
+| 当前测试套件：296 C++ + 146 Python，全部通过 | ✅ |
 
 完整历史见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -333,6 +333,8 @@ afplay recording.wav   # 或 recording.flac
 ./build/ffvoice --transcribe meeting.wav --diarize --num-speakers 2 --format srt -o meeting.srt
 ```
 
+> ⚠️ **LiveCaptioner 边界**：音频采集/VAD 已与 Whisper 推理解耦，并由有界队列提供 final 优先、generation 取消、whisper.cpp 协作式计算中止和旧结果抑制；`reset()` 可在停止后复用已加载模型。partial 仍是重转写累计语音，不是增量解码。SDK/Python 使用方必须同时检查 input drop、cancel、inference job drop、final job drop；任何 final drop 都应视为会话完整性失败。真实设备延迟与打断仍待验证。
+
 > ⚠️ **说话人分离适用边界**:diarization 的 embedding 模型默认**英文调优**。中文或混合语言音频请改用内置的中英双语模型 —— 在 `transcribe_file_with_diarization` MCP 工具(或 `make_diarizer`)传 `embedding="multilingual"`,首次使用自动下载。已知说话人数时请传 `--num-speakers N`,自动判定数量在多说话人场景不够稳。
 
 ## 🐍 Python Bindings
@@ -530,7 +532,7 @@ ffvoice-engine/
 ├── apps/cli/               # CLI 应用
 │   └── main.cpp            # ✅ 完整录音功能
 ├── tests/                  # 单元测试
-│   ├── unit/               # ✅ 311 个测试用例（全部通过）
+│   ├── unit/               # ✅ 当前 296 个 C++ 测试（全部通过）
 │   ├── mocks/              # Mock 对象
 │   └── fixtures/           # 测试夹具
 ├── models/                 # AI 模型文件
@@ -541,11 +543,17 @@ ffvoice-engine/
 
 **Milestone 1–6** —— 基础录制 → 音频增强(RNNoise) → 离线 ASR(Whisper) → 实时 ASR → 性能优化 → AudioMixer / RingBuffer / 词级时间戳 —— ✅ 全部完成。
 
-**集成层路线图（v0.8.3）—— 四个阶段全部交付：**
+**集成层路线图（v0.8.3）：**
 
 - ✅ **Phase 1 Agent 集成** — CLI 硬化 + MCP server，让 AI agent 把 ffvoice 当本地离线语音工具调用；v0.7.0 已发布到 PyPI
-- ✅ **Phase 2 实时字幕流** — LiveCaptioner，partial/final 字幕事件，边说边出字
+- 🧪 **Phase 2 滚动字幕流** — LiveCaptioner 已有 partial/final 事件；真正低延迟对话接入仍需异步推理、取消与积压观测
 - ✅ **Phase 3 说话人分离** — Diarizer（sherpa-onnx 离线 diarization），CLI `--diarize` + MCP `transcribe_file_with_diarization`
+
+**下一阶段：面向 Open Voice Agent 的稳定输入层**
+
+- ✅ **v0.8.4 正确性与可观测性** — 采样率一致性、mono 合同、丢样计数、类型桩。
+- 🧪 **v0.9 对话流式核心** — 已完成采集/VAD 与 Whisper 解耦、有界任务队列、final 优先、generation 取消、会话 reset，以及 backlog/drop/queue-wait/final-latency 指标；尚缺 whisper.cpp 在途计算中止与真实设备端点验证。
+- **v1.0 采用门槛** — 真实设备语料上的 WER、RTF、端点延迟、丢样基线；验证 wheel 矩阵；由 Open Voice Agent 通过稳定 provider 合同消费。
 
 完整历史见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -693,7 +701,7 @@ make test
 - 自动时间戳格式化
 
 #### 测试覆盖
-- **311 个 C++ 单元测试 + 131 个 Python 测试，全部通过**
+- **当前 296 个 C++ 单元测试 + 146 个 Python 测试，全部通过**
 - 覆盖音频采集 / 编码（WAV·FLAC）/ 处理（归一化·高通·RNNoise）/ VAD / Whisper ASR / 字幕生成 / LiveCaptioner / Diarizer / AudioMixer / RingBuffer
 - C++ 用 Google Test，Python 用 pytest
 - CI 矩阵覆盖 Linux / macOS / Windows × Python 3.10–3.14

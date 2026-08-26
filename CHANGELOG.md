@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 修复 / Fixed
+
+- VAD 分段日志不再用固定 48 kHz 推算时长；对 16 kHz `LiveCaptioner` 等调用方保留准确样本数，避免输出错误证据。
+- `LiveCaptioner` 现在按配置的输入采样率生成 100 ms 工作批次，并把该采样率传给 Whisper 输入转换；此前除 48 kHz 外的输入会沿用错误的固定批次与 Whisper 默认值。
+- `LiveCaptioner` 明确拒绝尚未支持的多声道输入，避免把交错立体声误当单声道转写。
+- `suppress_whisper_progress` 现在会在 `WhisperProcessor` 构造前生效。
+- `LiveCaptioner` 的默认 VAD 帧数现在与 100 ms worker 批次一致（约 300 ms 起音、500 ms 静音结束），默认最大分段也会随输入采样率保持 10 秒；此前默认值按 10 ms 帧解释，短语音可能产生空 final。
+
+### 新增 / Added
+
+- `LiveCaptioner.get_samples_received()` / `get_samples_dropped()`（C++ 与 Python）暴露输入环形缓冲区丢样计数。
+- Python 类型桩补齐 `LiveCaptionerConfig`、`LiveCaptioner` 与字幕事件类型。
+- `LiveCaptioner` 将音频采集/VAD 与 Whisper 推理解耦为两个 worker；有界推理队列支持 final 优先、同代旧 partial 抑制，并暴露队列深度、峰值、推理耗时、总丢任务和 final 丢任务指标。
+- `stop()` 现在先消费输入 ring、flush VAD，再排空推理队列。
+- 新增 `cancel_current_utterance()`：切换 generation、清除排队任务、抑制在途旧结果，并让 ingestion worker 重置 VAD/输入边界；新增 `reset()` 在保留模型的同时清空会话状态与指标。
+- 新增取消样本/任务计数、最近/最大排队等待时间和 final transcript-ready 延迟。
+- 取消现在接入 whisper.cpp 原生 abort callback，可提前释放在途推理计算；Python buffer 转写会释放 GIL，允许另一线程及时请求取消。
+- macOS CLI 与 Python 构建现在会携带 whisper.cpp Metal shader；Python 包仅在资源存在且用户未显式配置时设置 `GGML_METAL_PATH_RESOURCES`，避免静默回退 CPU。
+
+### 已知边界 / Known limitations
+
+- Partial 字幕仍会重转写当前累计语音，并非增量流式解码；取消依赖 whisper.cpp 在 encode/decode 检查点协作中止，不是抢占式硬终止。
+- 推理队列满时任务会被显式拒绝。使用方必须同时监控 input drop、inference job drop 和 final job drop；任何 final drop 都应视为会话完整性失败。
+
 ## [0.8.3] - 2026-05-19
 
 ### 新增 / Added

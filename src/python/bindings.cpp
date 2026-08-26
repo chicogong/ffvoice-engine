@@ -169,7 +169,11 @@ PYBIND11_MODULE(_ffvoice, m) {
 
                 // Transcribe
                 std::vector<TranscriptionSegment> segments;
-                bool success = self.TranscribeBuffer(samples, num_samples, segments);
+                bool success = false;
+                {
+                    py::gil_scoped_release release;
+                    success = self.TranscribeBuffer(samples, num_samples, segments);
+                }
                 if (!success) {
                     throw std::runtime_error("Transcription failed: " + self.GetLastError());
                 }
@@ -180,6 +184,12 @@ PYBIND11_MODULE(_ffvoice, m) {
         .def("get_last_error", &WhisperProcessor::GetLastError, "Get last error message")
         .def("get_last_inference_time_ms", &WhisperProcessor::GetLastInferenceTimeMs,
              "Get last inference time in milliseconds")
+        .def("request_abort", &WhisperProcessor::RequestAbort,
+             "Request cooperative cancellation of the current inference")
+        .def("reset_abort", &WhisperProcessor::ResetAbort,
+             "Clear cooperative cancellation before a new inference")
+        .def("was_last_aborted", &WhisperProcessor::WasLastAborted,
+             "Return whether Whisper observed the latest cancellation request")
         .def_static("get_model_type_name", &WhisperProcessor::GetModelTypeName,
                     py::arg("model_type"), "Get model type name as string");
 
@@ -341,17 +351,20 @@ PYBIND11_MODULE(_ffvoice, m) {
         .def_readwrite("whisper", &LiveCaptionerConfig::whisper,
                        "Whisper ASR configuration (model path, language, threads, …)")
         .def_readwrite("vad", &LiveCaptionerConfig::vad,
-                       "VAD segmentation configuration (thresholds, min frames, …)")
+                       "VAD configuration; frame counts refer to 100ms worker batches")
         .def_readwrite("partial_interval_ms", &LiveCaptionerConfig::partial_interval_ms,
                        "Interval between Partial caption attempts while in speech (ms)")
         .def_readwrite("min_samples_for_partial", &LiveCaptionerConfig::min_samples_for_partial,
                        "Minimum accumulated samples before a Partial is emitted")
         .def_readwrite("ring_buffer_capacity", &LiveCaptionerConfig::ring_buffer_capacity,
                        "Ring buffer capacity in samples (default ≈ 3 s at 48 kHz)")
+        .def_readwrite("max_pending_inference_jobs",
+                       &LiveCaptionerConfig::max_pending_inference_jobs,
+                       "Maximum queued ASR jobs, excluding any in-flight inference")
         .def_readwrite("sample_rate", &LiveCaptionerConfig::sample_rate,
                        "Input audio sample rate (Hz)")
         .def_readwrite("channels", &LiveCaptionerConfig::channels,
-                       "Input audio channel count (1 = mono, 2 = stereo)")
+                       "Input audio channel count (v0.9 currently accepts mono only)")
         .def_readwrite("suppress_whisper_progress", &LiveCaptionerConfig::suppress_whisper_progress,
                        "When true, Whisper's built-in progress messages are silenced");
 
@@ -365,11 +378,11 @@ PYBIND11_MODULE(_ffvoice, m) {
             "set_callback",
             [](LiveCaptioner& self, py::function callback) {
                 // Create a persistent copy of the callback so it outlives this
-                // binding call — the worker thread will invoke it later.
+                // binding call — the inference worker will invoke it later.
                 auto persistent_callback = std::make_shared<py::function>(callback);
 
                 auto cpp_callback = [persistent_callback](const CaptionEvent& ev) {
-                    // Acquire GIL before calling Python from the worker thread
+                    // Acquire GIL before calling Python from the inference worker
                     py::gil_scoped_acquire acquire;
 
                     try {
@@ -382,10 +395,17 @@ PYBIND11_MODULE(_ffvoice, m) {
                 self.SetCallback(cpp_callback);
             },
             py::arg("callback"),
-            "Register the Python callable invoked on each CaptionEvent (called from worker thread)")
-        .def("start", &LiveCaptioner::Start, "Start the worker thread and begin processing audio")
+            "Register the Python callable invoked on each CaptionEvent (called from inference "
+            "thread)")
+        .def("start", &LiveCaptioner::Start, "Start ingestion and inference workers")
         .def("stop", &LiveCaptioner::Stop,
-             "Stop the worker thread and flush any buffered audio; blocks until joined")
+             "Drain input, VAD and queued inference; blocks until both workers join",
+             py::call_guard<py::gil_scoped_release>())
+        .def("cancel_current_utterance", &LiveCaptioner::CancelCurrentUtterance,
+             "Cancel queued/current ASR results and reset the live utterance boundary")
+        .def("reset", &LiveCaptioner::Reset,
+             "Reset buffers, IDs and metrics while preserving the loaded model; requires stopped "
+             "workers")
         .def(
             "feed_audio",
             [](LiveCaptioner& self, py::array_t<int16_t> audio_array) {
@@ -420,7 +440,31 @@ PYBIND11_MODULE(_ffvoice, m) {
         .def("is_running", &LiveCaptioner::IsRunning,
              "True between a successful start() and stop()")
         .def("get_last_error", &LiveCaptioner::GetLastError,
-             "Return the last error message (empty string if no error)");
+             "Return the last error message (empty string if no error)")
+        .def("get_samples_received", &LiveCaptioner::GetSamplesReceived,
+             "Total samples offered through feed_audio during this instance's lifetime")
+        .def("get_samples_dropped", &LiveCaptioner::GetSamplesDropped,
+             "Samples rejected because the input ring buffer was full")
+        .def("get_samples_cancelled", &LiveCaptioner::GetSamplesCancelled,
+             "Samples discarded while applying utterance cancellation")
+        .def("get_inference_queue_depth", &LiveCaptioner::GetInferenceQueueDepth,
+             "ASR jobs currently waiting behind any in-flight inference")
+        .def("get_max_inference_queue_depth", &LiveCaptioner::GetMaxInferenceQueueDepth,
+             "Highest observed number of queued ASR jobs")
+        .def("get_inference_jobs_dropped", &LiveCaptioner::GetInferenceJobsDropped,
+             "ASR jobs rejected because the bounded inference queue was full")
+        .def("get_final_inference_jobs_dropped", &LiveCaptioner::GetFinalInferenceJobsDropped,
+             "Final ASR jobs rejected because the bounded inference queue was full")
+        .def("get_inference_jobs_cancelled", &LiveCaptioner::GetInferenceJobsCancelled,
+             "Queued or completed ASR jobs suppressed by cancellation")
+        .def("get_last_inference_time_ms", &LiveCaptioner::GetLastInferenceTimeMs,
+             "Duration of the most recently completed ASR inference")
+        .def("get_last_queue_wait_time_ms", &LiveCaptioner::GetLastQueueWaitTimeMs,
+             "Queue wait of the most recently started ASR job")
+        .def("get_max_queue_wait_time_ms", &LiveCaptioner::GetMaxQueueWaitTimeMs,
+             "Highest observed ASR queue wait")
+        .def("get_last_final_latency_ms", &LiveCaptioner::GetLastFinalLatencyMs,
+             "Time from the latest final job enqueue to transcript readiness");
 #endif  // ENABLE_WHISPER
 
 #ifdef ENABLE_DIARIZATION

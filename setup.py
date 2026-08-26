@@ -152,6 +152,7 @@ setup(
     },
     packages=["ffvoice"],
     package_dir={"": "python"},
+    package_data={"ffvoice": ["ggml-metal.metal"]},
     ext_modules=[CMakeExtension("ffvoice._ffvoice")],
     cmdclass={
         "build_ext": CMakeBuild,

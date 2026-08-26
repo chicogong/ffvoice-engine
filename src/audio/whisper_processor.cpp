@@ -100,6 +100,19 @@ bool WhisperProcessor::IsInitialized() const {
 #endif
 }
 
+void WhisperProcessor::RequestAbort() noexcept {
+    abort_requested_.store(true, std::memory_order_release);
+}
+
+void WhisperProcessor::ResetAbort() noexcept {
+    abort_observed_.store(false, std::memory_order_relaxed);
+    abort_requested_.store(false, std::memory_order_release);
+}
+
+bool WhisperProcessor::WasLastAborted() const noexcept {
+    return abort_observed_.load(std::memory_order_acquire);
+}
+
 bool WhisperProcessor::TranscribeFile(const std::string& audio_file,
                                       std::vector<TranscriptionSegment>& segments) {
 #ifdef ENABLE_WHISPER
@@ -130,8 +143,14 @@ bool WhisperProcessor::TranscribeFile(const std::string& audio_file,
     int result = whisper_full(ctx_, params, pcm_data.data(), pcm_data.size());
 
     if (result != 0) {
-        last_error_ = "Whisper inference failed with code: " + std::to_string(result);
-        LOG_ERROR("%s", last_error_.c_str());
+        segments.clear();
+        if (WasLastAborted()) {
+            last_error_ = "Whisper inference cancelled";
+            LOG_INFO("%s", last_error_.c_str());
+        } else {
+            last_error_ = "Whisper inference failed with code: " + std::to_string(result);
+            LOG_ERROR("%s", last_error_.c_str());
+        }
         return false;
     }
 
@@ -178,8 +197,14 @@ bool WhisperProcessor::TranscribeBuffer(const int16_t* samples, size_t num_sampl
     auto inference_time = std::chrono::high_resolution_clock::now();
 
     if (result != 0) {
-        last_error_ = "Whisper inference failed with code: " + std::to_string(result);
-        LOG_ERROR("%s", last_error_.c_str());
+        segments.clear();
+        if (WasLastAborted()) {
+            last_error_ = "Whisper inference cancelled";
+            LOG_INFO("%s", last_error_.c_str());
+        } else {
+            last_error_ = "Whisper inference failed with code: " + std::to_string(result);
+            LOG_ERROR("%s", last_error_.c_str());
+        }
         return false;
     }
 
@@ -220,6 +245,15 @@ bool WhisperProcessor::TranscribeBuffer(const int16_t* samples, size_t num_sampl
 
 #ifdef ENABLE_WHISPER
 
+bool WhisperProcessor::AbortCallback(void* user_data) {
+    auto* processor = static_cast<WhisperProcessor*>(user_data);
+    if (!processor || !processor->abort_requested_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    processor->abort_observed_.store(true, std::memory_order_release);
+    return true;
+}
+
 struct whisper_full_params WhisperProcessor::GetDefaultParams() {
     // Use greedy sampling strategy (fastest)
     struct whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
@@ -250,6 +284,9 @@ struct whisper_full_params WhisperProcessor::GetDefaultParams() {
 
     // Beam size (greedy = 1 beam)
     params.greedy.best_of = 1;
+
+    params.abort_callback = &WhisperProcessor::AbortCallback;
+    params.abort_callback_user_data = this;
 
     return params;
 }

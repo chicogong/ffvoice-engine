@@ -136,6 +136,27 @@ TEST_F(LiveCaptionerTest, Initialize_WithTestSeam_Succeeds) {
     EXPECT_TRUE(captioner.GetLastError().empty());
 }
 
+TEST_F(LiveCaptionerTest, Initialize_RejectsUnsupportedSampleRateAndStereo) {
+    LiveCaptionerConfig bad_rate = MakeTestConfig();
+    bad_rate.sample_rate = 1000;
+    LiveCaptioner low_rate(bad_rate);
+    EXPECT_FALSE(low_rate.Initialize());
+    EXPECT_NE(std::string::npos, low_rate.GetLastError().find("sample_rate"));
+
+    LiveCaptionerConfig stereo = MakeTestConfig();
+    stereo.channels = 2;
+    LiveCaptioner stereo_captioner(stereo);
+    EXPECT_FALSE(stereo_captioner.Initialize());
+    EXPECT_NE(std::string::npos, stereo_captioner.GetLastError().find("mono"));
+
+    LiveCaptionerConfig no_queue = MakeTestConfig();
+    no_queue.max_pending_inference_jobs = 0;
+    LiveCaptioner no_queue_captioner(no_queue);
+    EXPECT_FALSE(no_queue_captioner.Initialize());
+    EXPECT_NE(std::string::npos,
+              no_queue_captioner.GetLastError().find("max_pending_inference_jobs"));
+}
+
 TEST_F(LiveCaptionerTest, DoubleInitialize_ReturnsTrueAndDoesNotCrash) {
     LiveCaptionerConfig cfg = MakeTestConfig();
     LiveCaptioner captioner(cfg);
@@ -190,6 +211,56 @@ TEST_F(LiveCaptionerTest, MultipleStop_DoesNotCrash) {
     captioner.Start();
     captioner.Stop();
     captioner.Stop();  // second stop should be safe
+}
+
+TEST_F(LiveCaptionerTest, CallbackCanRequestStopWithoutSelfJoinDeadlock) {
+    LiveCaptionerConfig cfg = MakeTestConfig();
+    cfg.partial_interval_ms = 1;
+    cfg.min_samples_for_partial = 4800;
+    cfg.vad_prob_source = []() { return 0.9f; };
+    cfg.vad.min_silence_frames = 100000;
+
+    LiveCaptioner captioner(cfg);
+    std::atomic<bool> callback_stop_returned{false};
+    captioner.SetCallback([&](const CaptionEvent& event) {
+        if (event.type == CaptionEventType::Partial && !callback_stop_returned.load()) {
+            captioner.Stop();
+            callback_stop_returned.store(true);
+        }
+    });
+    ASSERT_TRUE(captioner.Initialize());
+    ASSERT_TRUE(captioner.Start());
+
+    for (int i = 0; i < 8; ++i) {
+        auto speech = MakeSpeech(4800);
+        captioner.FeedAudio(speech.data(), speech.size());
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    ASSERT_TRUE(WaitFor([&]() { return callback_stop_returned.load(); }, 4000));
+    captioner.Stop();  // joins the already-exiting inference worker
+    EXPECT_FALSE(captioner.IsRunning());
+}
+
+TEST_F(LiveCaptionerTest, ResetRequiresStoppedWorkersAndClearsSessionMetrics) {
+    LiveCaptionerConfig cfg = MakeTestConfig();
+    LiveCaptioner captioner(cfg);
+    ASSERT_TRUE(captioner.Initialize());
+
+    auto samples = MakeSilence(1000);
+    ASSERT_EQ(samples.size(), captioner.FeedAudio(samples.data(), samples.size()));
+    ASSERT_EQ(1000u, captioner.GetSamplesReceived());
+    ASSERT_TRUE(captioner.Reset());
+    EXPECT_EQ(0u, captioner.GetSamplesReceived());
+    EXPECT_EQ(0u, captioner.GetSamplesDropped());
+    EXPECT_EQ(0u, captioner.GetInferenceJobsCancelled());
+
+    ASSERT_TRUE(captioner.Start());
+    EXPECT_FALSE(captioner.Reset());
+    EXPECT_NE(std::string::npos, captioner.GetLastError().find("stopped"));
+    captioner.Stop();
+    EXPECT_TRUE(captioner.Reset());
+    EXPECT_TRUE(captioner.GetLastError().empty());
 }
 
 // =============================================================================
@@ -253,6 +324,67 @@ TEST_F(LiveCaptionerTest, FeedAudio_RingBufferFull_ReturnsShortCount) {
     auto batch2 = MakeSilence(1000);
     size_t w2 = captioner.FeedAudio(batch2.data(), batch2.size());
     EXPECT_LT(w2, 1000u);  // must be short-written
+    EXPECT_EQ(2000u, captioner.GetSamplesReceived());
+    EXPECT_EQ(2000u - w1 - w2, captioner.GetSamplesDropped());
+}
+
+TEST_F(LiveCaptionerTest, SixteenKilohertz_UsesSampleRateDerivedWorkerBatches) {
+    LiveCaptionerConfig cfg = MakeTestConfig();
+    cfg.sample_rate = 16000;
+    cfg.whisper.input_sample_rate = 48000;  // constructor must normalize this stale value
+    cfg.ring_buffer_capacity = 16000;
+    cfg.min_samples_for_partial = 16000;
+
+    LiveCaptioner captioner(cfg);
+    captioner.SetCallback(MakeCallback());
+    ASSERT_TRUE(captioner.Initialize());
+    ASSERT_TRUE(captioner.Start());
+
+    for (int i = 0; i < 4; ++i) {
+        auto speech = MakeSpeech(1600);
+        EXPECT_EQ(speech.size(), captioner.FeedAudio(speech.data(), speech.size()));
+    }
+    for (int i = 0; i < 4; ++i) {
+        auto silence = MakeSilence(1600);
+        EXPECT_EQ(silence.size(), captioner.FeedAudio(silence.data(), silence.size()));
+    }
+
+    bool got_final = WaitFor([this]() {
+        auto events = CollectEvents();
+        return std::any_of(events.begin(), events.end(), [](const CaptionEvent& event) {
+            return event.type == CaptionEventType::Final;
+        });
+    });
+    captioner.Stop();
+
+    EXPECT_TRUE(got_final);
+    EXPECT_EQ(12800u, captioner.GetSamplesReceived());
+    EXPECT_EQ(0u, captioner.GetSamplesDropped());
+}
+
+TEST_F(LiveCaptionerTest, DefaultVadTimingMatchesHundredMillisecondWorkerBatches) {
+    LiveCaptionerConfig cfg;
+    cfg.sample_rate = 16000;
+    cfg.transcribe_fn = [](const int16_t*, size_t, std::vector<TranscriptionSegment>& out) {
+        out.emplace_back(0LL, 500LL, "short utterance", 0.9f);
+        return true;
+    };
+
+    LiveCaptioner captioner(cfg);
+    captioner.SetCallback(MakeCallback());
+    ASSERT_TRUE(captioner.Initialize());
+    ASSERT_TRUE(captioner.Start());
+
+    for (int i = 0; i < 4; ++i) {
+        auto speech = MakeSpeech(1600);
+        ASSERT_EQ(speech.size(), captioner.FeedAudio(speech.data(), speech.size()));
+    }
+    captioner.Stop();
+
+    const auto events = CollectEvents();
+    EXPECT_TRUE(std::any_of(events.begin(), events.end(), [](const CaptionEvent& event) {
+        return event.type == CaptionEventType::Final && event.text == "short utterance";
+    }));
 }
 
 // =============================================================================
@@ -333,10 +465,8 @@ TEST_F(LiveCaptionerTest, Stop_FlushesBufferedFinal) {
         captioner.FeedAudio(speech.data(), speech.size());
     }
 
-    // Give the worker time to process
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-
-    // Stop should flush a Final even though silence was never detected
+    // Stop must first drain the input ring and then flush a Final, even though
+    // silence was never detected and the caller did not wait for ingestion.
     captioner.Stop();
 
     auto evs = CollectEvents();
@@ -347,6 +477,182 @@ TEST_F(LiveCaptionerTest, Stop_FlushesBufferedFinal) {
         }
     }
     EXPECT_TRUE(has_final) << "Stop() must flush a pending Final event";
+}
+
+TEST_F(LiveCaptionerTest, SlowInference_DoesNotBlockAudioIngestion) {
+    LiveCaptionerConfig cfg =
+        MakeTestConfig([](const int16_t*, size_t, std::vector<TranscriptionSegment>& out) -> bool {
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            out.emplace_back(0LL, 500LL, "slow result", 0.8f);
+            return true;
+        });
+    cfg.partial_interval_ms = 1;
+    cfg.min_samples_for_partial = 4800;
+    cfg.ring_buffer_capacity = 9600;
+    cfg.max_pending_inference_jobs = 2;
+    cfg.vad_prob_source = []() { return 0.9f; };
+    cfg.vad.min_silence_frames = 100000;
+
+    LiveCaptioner captioner(cfg);
+    captioner.SetCallback(MakeCallback());
+    ASSERT_TRUE(captioner.Initialize());
+    ASSERT_TRUE(captioner.Start());
+
+    for (int i = 0; i < 20; ++i) {
+        auto speech = MakeSpeech(4800);
+        EXPECT_EQ(speech.size(), captioner.FeedAudio(speech.data(), speech.size()));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
+    captioner.Stop();
+
+    EXPECT_EQ(0u, captioner.GetSamplesDropped());
+    EXPECT_LE(captioner.GetMaxInferenceQueueDepth(), 2u);
+    EXPECT_EQ(0u, captioner.GetInferenceQueueDepth());
+    EXPECT_GE(captioner.GetLastInferenceTimeMs(), 200u);
+    EXPECT_GT(captioner.GetMaxQueueWaitTimeMs(), 0u);
+    EXPECT_GE(captioner.GetLastFinalLatencyMs(), 200u);
+}
+
+TEST_F(LiveCaptionerTest, FinalSuppressesStaleInFlightPartial) {
+    std::atomic<int> calls{0};
+    std::atomic<bool> partial_inference_started{false};
+    LiveCaptionerConfig cfg =
+        MakeTestConfig([&](const int16_t*, size_t, std::vector<TranscriptionSegment>& out) -> bool {
+            if (calls.fetch_add(1) == 0) {
+                partial_inference_started.store(true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            }
+            out.emplace_back(0LL, 500LL, "generation result", 0.8f);
+            return true;
+        });
+    cfg.partial_interval_ms = 1;
+    cfg.min_samples_for_partial = 4800;
+    cfg.vad_prob_source = nullptr;
+
+    LiveCaptioner captioner(cfg);
+    captioner.SetCallback(MakeCallback());
+    ASSERT_TRUE(captioner.Initialize());
+    ASSERT_TRUE(captioner.Start());
+
+    for (int i = 0; i < 4; ++i) {
+        auto speech = MakeSpeech(4800);
+        captioner.FeedAudio(speech.data(), speech.size());
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ASSERT_TRUE(WaitFor([&]() { return partial_inference_started.load(); }));
+
+    for (int i = 0; i < 4; ++i) {
+        auto silence = MakeSilence(4800);
+        captioner.FeedAudio(silence.data(), silence.size());
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
+    ASSERT_TRUE(WaitFor([this]() {
+        auto events = CollectEvents();
+        return std::any_of(events.begin(), events.end(), [](const CaptionEvent& event) {
+            return event.type == CaptionEventType::Final;
+        });
+    }));
+    captioner.Stop();
+
+    auto events = CollectEvents();
+    EXPECT_TRUE(std::none_of(events.begin(), events.end(), [](const CaptionEvent& event) {
+        return event.type == CaptionEventType::Partial;
+    }));
+}
+
+TEST_F(LiveCaptionerTest, CancelSuppressesOldGenerationAndAllowsNextUtterance) {
+    std::atomic<int> calls{0};
+    std::atomic<bool> old_inference_started{false};
+    LiveCaptionerConfig cfg =
+        MakeTestConfig([&](const int16_t*, size_t, std::vector<TranscriptionSegment>& out) -> bool {
+            if (calls.fetch_add(1) == 0) {
+                old_inference_started.store(true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            }
+            out.emplace_back(0LL, 500LL, "generation result", 0.8f);
+            return true;
+        });
+    cfg.min_samples_for_partial = 1000000;
+    cfg.vad_prob_source = nullptr;
+
+    LiveCaptioner captioner(cfg);
+    captioner.SetCallback(MakeCallback());
+    ASSERT_TRUE(captioner.Initialize());
+    ASSERT_TRUE(captioner.Start());
+
+    auto feed_utterance = [&]() {
+        for (int i = 0; i < 4; ++i) {
+            auto speech = MakeSpeech(4800);
+            captioner.FeedAudio(speech.data(), speech.size());
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        for (int i = 0; i < 4; ++i) {
+            auto silence = MakeSilence(4800);
+            captioner.FeedAudio(silence.data(), silence.size());
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    };
+
+    feed_utterance();
+    ASSERT_TRUE(WaitFor([&]() { return old_inference_started.load(); }));
+    captioner.CancelCurrentUtterance();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    feed_utterance();
+
+    ASSERT_TRUE(WaitFor([this]() {
+        auto events = CollectEvents();
+        return std::any_of(events.begin(), events.end(), [](const CaptionEvent& event) {
+            return event.type == CaptionEventType::Final;
+        });
+    }));
+    captioner.Stop();
+
+    auto events = CollectEvents();
+    const auto finals = std::count_if(events.begin(), events.end(), [](const CaptionEvent& event) {
+        return event.type == CaptionEventType::Final;
+    });
+    EXPECT_EQ(1, finals);
+    EXPECT_GT(captioner.GetInferenceJobsCancelled(), 0u);
+}
+
+TEST_F(LiveCaptionerTest, BoundedInferenceQueue_ReportsDroppedJobs) {
+    LiveCaptionerConfig cfg =
+        MakeTestConfig([](const int16_t*, size_t, std::vector<TranscriptionSegment>& out) -> bool {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            out.emplace_back(0LL, 500LL, "queued result", 0.8f);
+            return true;
+        });
+    cfg.min_samples_for_partial = 1000000;
+    cfg.ring_buffer_capacity = 48000;
+    cfg.max_pending_inference_jobs = 1;
+    cfg.vad_prob_source = nullptr;
+
+    LiveCaptioner captioner(cfg);
+    captioner.SetCallback(MakeCallback());
+    ASSERT_TRUE(captioner.Initialize());
+    ASSERT_TRUE(captioner.Start());
+
+    for (int utterance = 0; utterance < 4; ++utterance) {
+        for (int i = 0; i < 2; ++i) {
+            auto speech = MakeSpeech(4800);
+            EXPECT_EQ(speech.size(), captioner.FeedAudio(speech.data(), speech.size()));
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        for (int i = 0; i < 2; ++i) {
+            auto silence = MakeSilence(4800);
+            EXPECT_EQ(silence.size(), captioner.FeedAudio(silence.data(), silence.size()));
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+
+    captioner.Stop();
+
+    EXPECT_GT(captioner.GetInferenceJobsDropped(), 0u);
+    EXPECT_GT(captioner.GetFinalInferenceJobsDropped(), 0u);
+    EXPECT_LE(captioner.GetMaxInferenceQueueDepth(), 1u);
+    EXPECT_EQ(0u, captioner.GetInferenceQueueDepth());
 }
 
 // =============================================================================
