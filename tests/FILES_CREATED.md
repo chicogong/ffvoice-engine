@@ -283,7 +283,7 @@ tests/
 
 ```bash
 # Build tests
-cd /Users/haorangong/Github/chicogong/ffvoice-engine
+cd /Users/haorangong/Github/voice/tts/ffvoice-engine
 mkdir -p build && cd build
 cmake ..
 make ffvoice_tests
