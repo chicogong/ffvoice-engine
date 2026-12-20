@@ -12,6 +12,7 @@
 
     #include <atomic>
     #include <chrono>
+    #include <condition_variable>
     #include <mutex>
     #include <thread>
     #include <vector>
@@ -480,15 +481,38 @@ TEST_F(LiveCaptionerTest, Stop_FlushesBufferedFinal) {
 }
 
 TEST_F(LiveCaptionerTest, SlowInference_DoesNotBlockAudioIngestion) {
+    std::mutex gate_mutex;
+    std::condition_variable gate_cv;
+    std::atomic<int> calls{0};
+    std::atomic<bool> first_inference_started{false};
+    std::atomic<bool> feeding_done{false};
+
     LiveCaptionerConfig cfg =
-        MakeTestConfig([](const int16_t*, size_t, std::vector<TranscriptionSegment>& out) -> bool {
-            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        MakeTestConfig([&](const int16_t*, size_t, std::vector<TranscriptionSegment>& out) -> bool {
+            const int call_idx = calls.fetch_add(1);
+            const auto start = std::chrono::steady_clock::now();
+            if (call_idx == 0) {
+                first_inference_started.store(true);
+                gate_cv.notify_all();
+                std::unique_lock<std::mutex> lock(gate_mutex);
+                gate_cv.wait_for(lock, std::chrono::milliseconds(3000),
+                                 [&]() { return feeding_done.load(); });
+                // Keep call #0 busy briefly after Stop() begins flushing Final so
+                // the queued Final reliably records non-zero queue wait time on
+                // coarse OS timers (e.g. Windows 15.6 ms tick).
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start);
+            if (elapsed < std::chrono::milliseconds(250)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250) - elapsed);
+            }
             out.emplace_back(0LL, 500LL, "slow result", 0.8f);
             return true;
         });
     cfg.partial_interval_ms = 1;
     cfg.min_samples_for_partial = 4800;
-    cfg.ring_buffer_capacity = 9600;
+    cfg.ring_buffer_capacity = 24000;
     cfg.max_pending_inference_jobs = 2;
     cfg.vad_prob_source = []() { return 0.9f; };
     cfg.vad.min_silence_frames = 100000;
@@ -504,6 +528,12 @@ TEST_F(LiveCaptionerTest, SlowInference_DoesNotBlockAudioIngestion) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
 
+    ASSERT_TRUE(WaitFor([&]() { return first_inference_started.load(); }));
+    {
+        std::lock_guard<std::mutex> lock(gate_mutex);
+        feeding_done.store(true);
+    }
+    gate_cv.notify_all();
     captioner.Stop();
 
     EXPECT_EQ(0u, captioner.GetSamplesDropped());
@@ -515,13 +545,19 @@ TEST_F(LiveCaptionerTest, SlowInference_DoesNotBlockAudioIngestion) {
 }
 
 TEST_F(LiveCaptionerTest, FinalSuppressesStaleInFlightPartial) {
+    std::mutex gate_mutex;
+    std::condition_variable gate_cv;
     std::atomic<int> calls{0};
     std::atomic<bool> partial_inference_started{false};
+    std::atomic<bool> release_partial{false};
     LiveCaptionerConfig cfg =
         MakeTestConfig([&](const int16_t*, size_t, std::vector<TranscriptionSegment>& out) -> bool {
             if (calls.fetch_add(1) == 0) {
                 partial_inference_started.store(true);
-                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                gate_cv.notify_all();
+                std::unique_lock<std::mutex> lock(gate_mutex);
+                gate_cv.wait_for(lock, std::chrono::milliseconds(4000),
+                                 [&]() { return release_partial.load(); });
             }
             out.emplace_back(0LL, 500LL, "generation result", 0.8f);
             return true;
@@ -547,6 +583,12 @@ TEST_F(LiveCaptionerTest, FinalSuppressesStaleInFlightPartial) {
         captioner.FeedAudio(silence.data(), silence.size());
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
+    ASSERT_TRUE(WaitFor([&]() { return captioner.GetInferenceQueueDepth() >= 1u; }, 4000));
+    {
+        std::lock_guard<std::mutex> lock(gate_mutex);
+        release_partial.store(true);
+    }
+    gate_cv.notify_all();
 
     ASSERT_TRUE(WaitFor([this]() {
         auto events = CollectEvents();
@@ -563,13 +605,26 @@ TEST_F(LiveCaptionerTest, FinalSuppressesStaleInFlightPartial) {
 }
 
 TEST_F(LiveCaptionerTest, CancelSuppressesOldGenerationAndAllowsNextUtterance) {
+    std::mutex gate_mutex;
+    std::condition_variable gate_cv;
     std::atomic<int> calls{0};
     std::atomic<bool> old_inference_started{false};
+    std::atomic<bool> allow_old_finish{false};
+    std::atomic<bool> old_inference_finished{false};
     LiveCaptionerConfig cfg =
         MakeTestConfig([&](const int16_t*, size_t, std::vector<TranscriptionSegment>& out) -> bool {
             if (calls.fetch_add(1) == 0) {
                 old_inference_started.store(true);
-                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                gate_cv.notify_all();
+                {
+                    std::unique_lock<std::mutex> lock(gate_mutex);
+                    gate_cv.wait_for(lock, std::chrono::milliseconds(4000),
+                                     [&]() { return allow_old_finish.load(); });
+                }
+                out.emplace_back(0LL, 500LL, "generation result", 0.8f);
+                old_inference_finished.store(true);
+                gate_cv.notify_all();
+                return true;
             }
             out.emplace_back(0LL, 500LL, "generation result", 0.8f);
             return true;
@@ -596,8 +651,14 @@ TEST_F(LiveCaptionerTest, CancelSuppressesOldGenerationAndAllowsNextUtterance) {
     };
 
     feed_utterance();
-    ASSERT_TRUE(WaitFor([&]() { return old_inference_started.load(); }));
+    ASSERT_TRUE(WaitFor([&]() { return old_inference_started.load(); }, 4000));
     captioner.CancelCurrentUtterance();
+    {
+        std::lock_guard<std::mutex> lock(gate_mutex);
+        allow_old_finish.store(true);
+    }
+    gate_cv.notify_all();
+    ASSERT_TRUE(WaitFor([&]() { return old_inference_finished.load(); }, 4000));
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     feed_utterance();
 
@@ -618,9 +679,20 @@ TEST_F(LiveCaptionerTest, CancelSuppressesOldGenerationAndAllowsNextUtterance) {
 }
 
 TEST_F(LiveCaptionerTest, BoundedInferenceQueue_ReportsDroppedJobs) {
+    std::mutex gate_mutex;
+    std::condition_variable gate_cv;
+    std::atomic<int> calls{0};
+    std::atomic<bool> first_inference_started{false};
+    std::atomic<bool> release_queue{false};
     LiveCaptionerConfig cfg =
-        MakeTestConfig([](const int16_t*, size_t, std::vector<TranscriptionSegment>& out) -> bool {
-            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        MakeTestConfig([&](const int16_t*, size_t, std::vector<TranscriptionSegment>& out) -> bool {
+            if (calls.fetch_add(1) == 0) {
+                first_inference_started.store(true);
+                gate_cv.notify_all();
+                std::unique_lock<std::mutex> lock(gate_mutex);
+                gate_cv.wait_for(lock, std::chrono::milliseconds(4000),
+                                 [&]() { return release_queue.load(); });
+            }
             out.emplace_back(0LL, 500LL, "queued result", 0.8f);
             return true;
         });
@@ -634,7 +706,7 @@ TEST_F(LiveCaptionerTest, BoundedInferenceQueue_ReportsDroppedJobs) {
     ASSERT_TRUE(captioner.Initialize());
     ASSERT_TRUE(captioner.Start());
 
-    for (int utterance = 0; utterance < 4; ++utterance) {
+    auto feed_short_utterance = [&]() {
         for (int i = 0; i < 2; ++i) {
             auto speech = MakeSpeech(4800);
             EXPECT_EQ(speech.size(), captioner.FeedAudio(speech.data(), speech.size()));
@@ -645,8 +717,26 @@ TEST_F(LiveCaptionerTest, BoundedInferenceQueue_ReportsDroppedJobs) {
             EXPECT_EQ(silence.size(), captioner.FeedAudio(silence.data(), silence.size()));
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
-    }
+    };
 
+    feed_short_utterance();
+    ASSERT_TRUE(WaitFor([&]() { return first_inference_started.load(); }, 4000));
+
+    for (int utterance = 1; utterance < 4; ++utterance) {
+        feed_short_utterance();
+    }
+    ASSERT_TRUE(WaitFor(
+        [&]() {
+            return captioner.GetInferenceJobsDropped() > 0u &&
+                   captioner.GetFinalInferenceJobsDropped() > 0u;
+        },
+        4000));
+
+    {
+        std::lock_guard<std::mutex> lock(gate_mutex);
+        release_queue.store(true);
+    }
+    gate_cv.notify_all();
     captioner.Stop();
 
     EXPECT_GT(captioner.GetInferenceJobsDropped(), 0u);
