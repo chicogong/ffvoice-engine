@@ -111,8 +111,7 @@ void VADSegmenter::ProcessFrame(const int16_t* samples, size_t num_samples, floa
             const char* reason = max_length_reached ? "max length" : "silence";
             // The segmenter has no sample-rate contract. Keep this exact instead
             // of inventing a duration at 48 kHz for callers feeding 16 kHz PCM.
-            LOG_INFO("VADSegmenter: Segment complete (%s), %zu samples", reason,
-                     buffer_.size());
+            LOG_INFO("VADSegmenter: Segment complete (%s), %zu samples", reason, buffer_.size());
 
             // Trigger callback with accumulated segment
             if (on_segment && !buffer_.empty()) {
