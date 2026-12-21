@@ -1171,3 +1171,231 @@ class TestDiarizationPipeline:
         pipeline = DiarizationPipeline(asr=asr, diarizer=diarizer, load_fn=_bad_load)
         with pytest.raises(RuntimeError, match="Audio loading failed"):
             pipeline.run("/fake/audio.wav")
+
+
+# ---------------------------------------------------------------------------
+# Tests: _media.prepare_audio_file (FFmpeg extraction for non-WAV/FLAC media)
+# ---------------------------------------------------------------------------
+
+
+class TestMediaPreparation:
+    def test_native_formats_pass_through(self, tmp_path: Any) -> None:
+        from ffvoice.mcp._media import needs_transcode, prepare_audio_file
+
+        for name in ("clip.wav", "clip.WAV", "clip.flac", "clip.FLAC"):
+            p = str(tmp_path / name)
+            assert needs_transcode(p) is False
+            with patch("subprocess.run") as mock_run:
+                with prepare_audio_file(p) as prepared:
+                    assert prepared == p
+                mock_run.assert_not_called()
+
+    def test_non_native_format_transcodes_and_cleans_up(self, tmp_path: Any) -> None:
+        from ffvoice.mcp._media import needs_transcode, prepare_audio_file
+
+        media_file = tmp_path / "meeting.mp4"
+        media_file.write_bytes(b"fake mp4 bytes")
+        assert needs_transcode(str(media_file)) is True
+
+        created_paths: List[str] = []
+
+        def _fake_run(cmd: List[str], **kwargs: Any) -> Any:
+            out_path = cmd[-1]
+            created_paths.append(out_path)
+            pathlib.Path(out_path).write_bytes(b"RIFF\x00\x00\x00\x00WAVE")
+            res = MagicMock()
+            res.returncode = 0
+            res.stderr = ""
+            return res
+
+        with (
+            patch("shutil.which", return_value="/usr/bin/ffmpeg"),
+            patch("subprocess.run", side_effect=_fake_run) as mock_run,
+        ):
+            with prepare_audio_file(str(media_file)) as wav_path:
+                assert wav_path.endswith(".wav")
+                assert wav_path != str(media_file)
+                assert os.path.exists(wav_path)
+
+            assert not os.path.exists(created_paths[0])
+            cmd = mock_run.call_args[0][0]
+            assert "-vn" in cmd
+            assert "16000" in cmd
+            assert "pcm_s16le" in cmd
+
+    def test_temp_file_cleaned_up_on_consumer_error(self, tmp_path: Any) -> None:
+        from ffvoice.mcp._media import prepare_audio_file
+
+        media_file = tmp_path / "podcast.m4a"
+        media_file.write_bytes(b"fake m4a")
+        temp_paths: List[str] = []
+
+        def _fake_run(cmd: List[str], **kwargs: Any) -> Any:
+            temp_paths.append(cmd[-1])
+            res = MagicMock()
+            res.returncode = 0
+            res.stderr = ""
+            return res
+
+        with (
+            patch("shutil.which", return_value="/usr/bin/ffmpeg"),
+            patch("subprocess.run", side_effect=_fake_run),
+        ):
+            with pytest.raises(ValueError, match="boom"):
+                with prepare_audio_file(str(media_file)):
+                    raise ValueError("boom")
+
+        assert temp_paths and not os.path.exists(temp_paths[0])
+
+    def test_missing_ffmpeg_raises_helpful_error(self, tmp_path: Any) -> None:
+        from ffvoice.mcp._media import prepare_audio_file
+
+        media_file = tmp_path / "clip.mp3"
+        media_file.write_bytes(b"fake mp3")
+
+        with patch("shutil.which", return_value=None):
+            with pytest.raises(RuntimeError, match="ffmpeg"):
+                with prepare_audio_file(str(media_file)):
+                    pass
+
+    def test_ffmpeg_failure_raises_and_cleans_up(self, tmp_path: Any) -> None:
+        from ffvoice.mcp._media import prepare_audio_file
+
+        media_file = tmp_path / "corrupt.mov"
+        media_file.write_bytes(b"not a video")
+        temp_paths: List[str] = []
+
+        def _fail_run(cmd: List[str], **kwargs: Any) -> Any:
+            temp_paths.append(cmd[-1])
+            res = MagicMock()
+            res.returncode = 1
+            res.stderr = "line 1\nInvalid data found when processing input\n"
+            return res
+
+        with (
+            patch("shutil.which", return_value="/usr/bin/ffmpeg"),
+            patch("subprocess.run", side_effect=_fail_run),
+        ):
+            with pytest.raises(RuntimeError, match="Invalid data found"):
+                with prepare_audio_file(str(media_file)):
+                    pass
+
+        assert temp_paths and not os.path.exists(temp_paths[0])
+
+    def test_transcribe_file_mp4_returns_error_when_ffmpeg_missing(
+        self, tmp_path: Any, mock_ffvoice_module: Any
+    ) -> None:
+        media_file = tmp_path / "demo.mp4"
+        media_file.write_bytes(b"fake mp4")
+
+        srv = _import_server()
+        with patch("shutil.which", return_value=None):
+            result = srv.transcribe_file(str(media_file), model="tiny")
+
+        assert "error" in result
+        assert "ffmpeg" in result["error"].lower()
+        assert result["segments"] == []
+
+
+# ---------------------------------------------------------------------------
+# Tests: in-process LRU model caching in server.py
+# ---------------------------------------------------------------------------
+
+
+class TestModelCaching:
+    def test_whisper_asr_reused_across_calls(
+        self, tmp_path: Any, mock_ffvoice_module: Any
+    ) -> None:
+        audio_file = tmp_path / "speech.wav"
+        audio_file.write_bytes(b"\x00" * 100)
+        init_count = [0]
+
+        class CountingASR(_WhisperASR):
+            def initialize(self) -> bool:
+                init_count[0] += 1
+                return True
+
+        mock_ffvoice_module.WhisperASR = CountingASR
+
+        srv = _import_server()
+        srv.transcribe_file(str(audio_file), model="tiny", language="en")
+        srv.transcribe_file(str(audio_file), model="tiny", language="en")
+        assert init_count[0] == 1
+
+        # Different language or model triggers a new entry
+        srv.transcribe_file(str(audio_file), model="tiny", language="zh")
+        assert init_count[0] == 2
+
+        # Clearing cache forces re-initialisation
+        srv.clear_model_cache()
+        srv.transcribe_file(str(audio_file), model="tiny", language="en")
+        assert init_count[0] == 3
+
+    def test_whisper_asr_lru_eviction(
+        self, tmp_path: Any, mock_ffvoice_module: Any
+    ) -> None:
+        audio_file = tmp_path / "speech.wav"
+        audio_file.write_bytes(b"\x00" * 100)
+        init_count = [0]
+
+        class CountingASR(_WhisperASR):
+            def initialize(self) -> bool:
+                init_count[0] += 1
+                return True
+
+        mock_ffvoice_module.WhisperASR = CountingASR
+
+        srv = _import_server()
+        # _MAX_CACHED_ASR is 2: load tiny, base, small -> tiny gets evicted
+        srv.transcribe_file(str(audio_file), model="tiny", language="en")
+        srv.transcribe_file(str(audio_file), model="base", language="en")
+        srv.transcribe_file(str(audio_file), model="small", language="en")
+        assert init_count[0] == 3
+
+        # base and small are still cached
+        srv.transcribe_file(str(audio_file), model="base", language="en")
+        assert init_count[0] == 3
+
+        # tiny was evicted and must re-initialise
+        srv.transcribe_file(str(audio_file), model="tiny", language="en")
+        assert init_count[0] == 4
+
+    def test_diarizer_reused_across_calls(
+        self, tmp_path: Any, mock_ffvoice_module: Any
+    ) -> None:
+        audio_file = tmp_path / "meeting.wav"
+        audio_file.write_bytes(b"\x00" * 100)
+        diar_init_count = [0]
+
+        class CountingDiarizer(_Diarizer):
+            def init(self) -> bool:
+                diar_init_count[0] += 1
+                return True
+
+        mock_ffvoice_module.Diarizer = CountingDiarizer
+
+        srv = _import_server()
+        with (
+            patch(
+                "ffvoice.mcp._diarization_pipeline._default_load_audio",
+                return_value=([0.0] * 16000, 16000),
+            ),
+            patch(
+                "ffvoice.models.ensure_diarization_models",
+                return_value=_FAKE_DIAR_MODELS,
+            ),
+        ):
+            srv.transcribe_file_with_diarization(
+                str(audio_file), model="tiny", num_speakers=2, embedding="en"
+            )
+            srv.transcribe_file_with_diarization(
+                str(audio_file), model="tiny", num_speakers=2, embedding="en"
+            )
+            assert diar_init_count[0] == 1
+
+            # Different embedding misses cache
+            srv.transcribe_file_with_diarization(
+                str(audio_file), model="tiny", num_speakers=2, embedding="multilingual"
+            )
+            assert diar_init_count[0] == 2
+

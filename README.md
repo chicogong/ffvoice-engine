@@ -115,18 +115,18 @@ ffvoice-engine 是一个**轻量级、高性能的音频处理引擎**，专注�
 - ✅ **说话人分离** - Diarizer 离线 diarization（sherpa-onnx），自动标注"谁在何时说话"
 - ✅ **Agent 集成** - CLI + MCP server，AI agent 可直接调用本地离线语音能力
 
-## 🏗️ 当前状态 (v0.8.3)
+## 🏗️ 当前状态 (v0.8.4)
 
-四个集成层路线图阶段全部交付，已发布到 PyPI（macOS / Linux / Windows，Python 3.10–3.14）。
+四个集成层路线图阶段全部交付，已发布到 PyPI（macOS / Linux / Windows，Python 3.10–3.14）；当前处于稳定维护模式。
 
 | 能力 | 状态 |
 |------|------|
 | 音频采集 / WAV·FLAC 输出 / 音频增强（归一化·高通·RNNoise） | ✅ |
 | 离线语音识别（Whisper ASR — 纯文本 / SRT / VTT / JSON，词级时间戳） | ✅ |
-| 滚动字幕流（LiveCaptioner — partial/final 字幕事件） | 🧪 实验性；需监控丢样 |
+| 滚动字幕流（LiveCaptioner — partial/final 字幕事件，支持取消与 reset） | 🧪 实验性；需监控丢样 |
 | 说话人分离（Diarizer — sherpa-onnx，可选 `-DENABLE_DIARIZATION=ON`） | ✅ |
-| Agent 集成（CLI 硬化 + MCP server，5 个工具） | ✅ |
-| 当前测试套件：296 C++ + 146 Python，全部通过 | ✅ |
+| Agent 集成（CLI 硬化 + MCP server，5 个工具，含模型缓存与 FFmpeg 抽音） | ✅ |
+| 当前测试套件：296 C++ + 155 Python，全部通过 | ✅ |
 
 完整历史见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -483,8 +483,8 @@ pip install 'ffvoice[mcp,diarization]'    # + 说话人分离工具
 
 | 工具 | 说明 |
 |------|------|
-| `transcribe_file` | 转写本地音频文件（WAV/FLAC 等），支持语言选择、模型大小、词级时间戳 |
-| `transcribe_file_with_diarization` | 转写并标注说话人 —— 每段带 `speaker_id`，回答"谁在何时说什么"（需 `pip install 'ffvoice[diarization]'`,免编译） |
+| `transcribe_file` | 转写本地音视频文件（原生支持 WAV/FLAC，MP4/MOV/MP3/M4A 等自动经 FFmpeg 抽音），进程内缓存模型，支持语言选择、模型大小、词级时间戳 |
+| `transcribe_file_with_diarization` | 转写并标注说话人（同样支持音视频直连与模型缓存）—— 每段带 `speaker_id`，回答"谁在何时说什么"（需 `pip install 'ffvoice[diarization]'`,免编译） |
 | `capture_and_transcribe` | 录制指定时长的麦克风音频并实时转写（内置 VAD 分段 + 可选 RNNoise 降噪） |
 | `capture_and_caption` | 录制麦克风音频并产出实时字幕流（LiveCaptioner，partial/final 事件） |
 | `list_audio_devices` | 列出所有可用的音频输入/输出设备及默认设备 ID |
@@ -543,23 +543,17 @@ ffvoice-engine/
 
 **Milestone 1–6** —— 基础录制 → 音频增强(RNNoise) → 离线 ASR(Whisper) → 实时 ASR → 性能优化 → AudioMixer / RingBuffer / 词级时间戳 —— ✅ 全部完成。
 
-**集成层路线图（v0.8.3）：**
+**集成层路线图（v0.8.4）：**
 
-- ✅ **Phase 1 Agent 集成** — CLI 硬化 + MCP server，让 AI agent 把 ffvoice 当本地离线语音工具调用；v0.7.0 已发布到 PyPI
-- 🧪 **Phase 2 滚动字幕流** — LiveCaptioner 已有 partial/final 事件；真正低延迟对话接入仍需异步推理、取消与积压观测
-- ✅ **Phase 3 说话人分离** — Diarizer（sherpa-onnx 离线 diarization），CLI `--diarize` + MCP `transcribe_file_with_diarization`
-
-**下一阶段：面向 Open Voice Agent 的稳定输入层**
-
-- ✅ **v0.8.4 正确性与可观测性** — 采样率一致性、mono 合同、丢样计数、类型桩。
-- 🧪 **v0.9 对话流式核心** — 已完成采集/VAD 与 Whisper 解耦、有界任务队列、final 优先、generation 取消、会话 reset，以及 backlog/drop/queue-wait/final-latency 指标；尚缺 whisper.cpp 在途计算中止与真实设备端点验证。
-- **v1.0 采用门槛** — 真实设备语料上的 WER、RTF、端点延迟、丢样基线；验证 wheel 矩阵；由 Open Voice Agent 通过稳定 provider 合同消费。
+- ✅ **Phase 1 Agent 集成** — CLI 硬化 + MCP server（模型缓存 + FFmpeg 音视频直连），让 AI agent 把 ffvoice 当本地离线语音工具调用
+- 🧪 **Phase 2 滚动字幕流** — LiveCaptioner 支持异步推理队列、final 优先、generation 取消与 `reset()`
+- ✅ **Phase 3 说话人分离** — Diarizer（sherpa-onnx 离线 diarization，支持中英双语 embedding），CLI `--diarize` + MCP `transcribe_file_with_diarization`
 
 完整历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 📝 开发说明
 
-主分支：`master`
+主分支：`main`
 
 ### 代码规范
 
@@ -770,7 +764,7 @@ Please follow our [Code of Conduct](CODE_OF_CONDUCT.md) to maintain a welcoming 
 - ✅ **Milestone 4**: 实时语音识别 - 完成
 - ✅ **Milestone 5**: 性能优化与增强 - 完成
 - ✅ **Milestone 6**: 高级功能 (AudioMixer / RingBuffer / 词级时间戳 / JSON 字幕) - 完成
-- ✅ **集成层路线图 (v0.8.3)**: Agent 集成 (CLI + MCP) / 实时字幕流 / 说话人分离 - 完成
+- ✅ **集成层路线图 (v0.8.4)**: Agent 集成 (CLI + MCP 模型缓存 & FFmpeg 直连) / 实时字幕流 / 说话人分离 - 完成（稳定维护模式）
 
 详见 [CHANGELOG.md](CHANGELOG.md)
 

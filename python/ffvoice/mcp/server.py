@@ -7,8 +7,10 @@ ever transmitted to any external service.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import os
-from typing import Any, Dict, List, Optional
+import threading
+from typing import Any, Dict, List, Optional, Tuple
 
 from mcp.server.fastmcp import FastMCP
 
@@ -16,6 +18,7 @@ import ffvoice
 from ffvoice import models
 from ffvoice.mcp._diarization_pipeline import DiarizationPipeline, make_diarizer
 from ffvoice.mcp._live_caption_pipeline import LiveCaptionSession
+from ffvoice.mcp._media import prepare_audio_file
 from ffvoice.mcp._pipeline import CaptureSession
 
 # ---------------------------------------------------------------------------
@@ -43,6 +46,21 @@ _MODEL_NAME_MAP: Dict[str, Any] = {
     "large": ffvoice.WhisperModelType.LARGE,
 }
 
+# Bounded in-process LRU caches so repeated MCP calls do not reload Whisper
+# or speaker-diarization weights from disk on every request.
+_MAX_CACHED_ASR = 2
+_MAX_CACHED_DIARIZERS = 2
+_CACHE_LOCK = threading.Lock()
+_ASR_CACHE: "OrderedDict[Tuple[str, str, bool, str], Any]" = OrderedDict()
+_DIARIZER_CACHE: "OrderedDict[Tuple[int, float, str, bool], Any]" = OrderedDict()
+
+
+def clear_model_cache() -> None:
+    """Drop all cached WhisperASR and Diarizer instances."""
+    with _CACHE_LOCK:
+        _ASR_CACHE.clear()
+        _DIARIZER_CACHE.clear()
+
 
 def _resolve_model_path(model_name: str) -> str:
     """
@@ -65,21 +83,70 @@ def _resolve_model_path(model_name: str) -> str:
 
 
 def _build_asr(model_name: str, language: str, word_timestamps: bool) -> ffvoice.WhisperASR:
-    """Construct and initialise a WhisperASR instance; raise on failure."""
-    model_type = _MODEL_NAME_MAP.get(model_name.lower(), ffvoice.WhisperModelType.BASE)
+    """Return a cached, initialised WhisperASR instance; raise on failure."""
+    model_lower = model_name.lower()
+    model_path = _resolve_model_path(model_lower)
+    cache_key = (model_lower, language, word_timestamps, model_path)
+
+    with _CACHE_LOCK:
+        cached = _ASR_CACHE.get(cache_key)
+        if cached is not None:
+            _ASR_CACHE.move_to_end(cache_key)
+            return cached
+
+    model_type = _MODEL_NAME_MAP.get(model_lower, ffvoice.WhisperModelType.BASE)
     config = ffvoice.WhisperConfig()
     config.model_type = model_type
     config.language = language
     config.print_progress = False
     config.word_timestamps = word_timestamps
-    model_path = _resolve_model_path(model_name.lower())
     if model_path:
         config.model_path = model_path
 
     asr = ffvoice.WhisperASR(config)
     if not asr.initialize():
         raise RuntimeError(f"WhisperASR initialisation failed: {asr.get_last_error()}")
+
+    with _CACHE_LOCK:
+        _ASR_CACHE[cache_key] = asr
+        _ASR_CACHE.move_to_end(cache_key)
+        while len(_ASR_CACHE) > _MAX_CACHED_ASR:
+            _ASR_CACHE.popitem(last=False)
     return asr
+
+
+def _get_diarizer(
+    num_speakers: int,
+    embedding: str,
+    cluster_threshold: float = 0.5,
+) -> Any:
+    """Return a cached, initialised Diarizer instance; raise on failure."""
+    cache_key = (
+        num_speakers,
+        cluster_threshold,
+        embedding,
+        bool(getattr(ffvoice, "HAS_DIARIZATION", False)),
+    )
+    with _CACHE_LOCK:
+        cached = _DIARIZER_CACHE.get(cache_key)
+        if cached is not None:
+            _DIARIZER_CACHE.move_to_end(cache_key)
+            return cached
+
+    diarizer = make_diarizer(
+        num_speakers=num_speakers,
+        cluster_threshold=cluster_threshold,
+        embedding=embedding,
+    )
+    if not diarizer.init():
+        raise RuntimeError(f"Diarizer initialisation failed: {diarizer.get_last_error()}")
+
+    with _CACHE_LOCK:
+        _DIARIZER_CACHE[cache_key] = diarizer
+        _DIARIZER_CACHE.move_to_end(cache_key)
+        while len(_DIARIZER_CACHE) > _MAX_CACHED_DIARIZERS:
+            _DIARIZER_CACHE.popitem(last=False)
+    return diarizer
 
 
 def _segment_to_dict(seg: Any, include_words: bool) -> Dict[str, Any]:
@@ -117,13 +184,15 @@ def transcribe_file(
     word_timestamps: bool = False,
 ) -> Dict[str, Any]:
     """
-    Transcribe a local audio file to text using offline Whisper ASR.
+    Transcribe a local audio or video file to text using offline Whisper ASR.
 
     Processing is fully on-device — no audio is sent anywhere.
-    Supports WAV, FLAC, and any format that whisper.cpp can read.
+    Supports WAV and FLAC natively, and transparently extracts audio from
+    other media formats (MP4, MOV, MKV, WebM, MP3, M4A, AAC, OGG, …) via
+    FFmpeg when available on PATH.
 
     Args:
-        path: Absolute or relative path to the audio file.
+        path: Absolute or relative path to the audio or video file.
         language: BCP-47 language code ('en', 'zh', 'fr', …) or 'auto' for
             automatic language detection.
         model: Whisper model size — one of 'tiny', 'base', 'small', 'medium',
@@ -170,7 +239,8 @@ def transcribe_file(
         return {"error": str(exc), "segments": []}
 
     try:
-        raw_segments = asr.transcribe_file(path)
+        with prepare_audio_file(path) as audio_path:
+            raw_segments = asr.transcribe_file(audio_path)
     except RuntimeError as exc:
         return {"error": str(exc), "segments": []}
 
@@ -300,18 +370,12 @@ def capture_and_transcribe(
     vad_config.enable_adaptive_threshold = True
     vad = ffvoice.VADSegmenter(vad_config)
 
-    # Build ASR (TINY model for real-time use; model path honoured via env var)
-    config = ffvoice.WhisperConfig()
-    config.model_type = ffvoice.WhisperModelType.TINY
-    config.language = "auto"
-    config.print_progress = False
-    model_path = _resolve_model_path("tiny")
-    if model_path:
-        config.model_path = model_path
-    asr = ffvoice.WhisperASR(config)
-    if not asr.initialize():
+    # Reuse cached TINY WhisperASR for real-time capture
+    try:
+        asr = _build_asr("tiny", "auto", False)
+    except RuntimeError as exc:
         return {
-            "error": f"WhisperASR initialisation failed: {asr.get_last_error()}",
+            "error": str(exc),
             "segments": [],
             "duration_recorded_s": 0.0,
             "total_inference_ms": 0,
@@ -520,12 +584,16 @@ def transcribe_file_with_diarization(
     embedding: str = "en",
 ) -> Dict[str, Any]:
     """
-    Transcribe a local audio file and label each segment with a speaker.
+    Transcribe a local audio or video file and label each segment with a speaker.
 
     Combines offline Whisper ASR with speaker diarization ("who spoke when"):
     the file is transcribed, diarized, and every transcription segment is
     annotated with the speaker who was talking during it.  Processing is fully
     on-device — no audio is sent anywhere.
+
+    Supports WAV and FLAC natively, and transparently extracts audio from
+    other media formats (MP4, MOV, MKV, WebM, MP3, M4A, AAC, OGG, …) via
+    FFmpeg when available on PATH.
 
     Diarization works whenever either the compiled C++ diarizer is present
     (source build with ENABLE_DIARIZATION=ON) or the ``sherpa-onnx`` PyPI
@@ -533,7 +601,7 @@ def transcribe_file_with_diarization(
     neither is available it returns a structured error dict instead of raising.
 
     Args:
-        path: Absolute or relative path to the audio file.
+        path: Absolute or relative path to the audio or video file.
         language: BCP-47 language code ('en', 'zh', 'fr', …) or 'auto' for
             automatic language detection.
         model: Whisper model size — one of 'tiny', 'base', 'small', 'medium',
@@ -592,22 +660,17 @@ def transcribe_file_with_diarization(
     except RuntimeError as exc:
         return {"error": str(exc), "segments": [], "speaker_segments": []}
 
-    # Build a diarizer — C++ backend if compiled in, else the sherpa-onnx
-    # PyPI fallback.  RuntimeError means neither backend is available.
+    # Reuse or build a diarizer — C++ backend if compiled in, else the
+    # sherpa-onnx PyPI fallback.  RuntimeError covers unavailability and
+    # initialisation failure.
     try:
-        diarizer = make_diarizer(num_speakers=num_speakers, embedding=embedding)
+        diarizer = _get_diarizer(num_speakers=num_speakers, embedding=embedding)
     except RuntimeError as exc:
         return {"error": str(exc), "segments": [], "speaker_segments": []}
 
-    if not diarizer.init():
-        return {
-            "error": f"Diarizer initialisation failed: {diarizer.get_last_error()}",
-            "segments": [],
-            "speaker_segments": [],
-        }
-
     try:
-        result = DiarizationPipeline(asr, diarizer).run(path, word_timestamps)
+        with prepare_audio_file(path) as audio_path:
+            result = DiarizationPipeline(asr, diarizer).run(audio_path, word_timestamps)
     except RuntimeError as exc:
         return {"error": str(exc), "segments": [], "speaker_segments": []}
 

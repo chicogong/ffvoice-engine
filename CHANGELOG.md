@@ -5,18 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### 修复 / Fixed
-
-- VAD 分段日志不再用固定 48 kHz 推算时长；对 16 kHz `LiveCaptioner` 等调用方保留准确样本数，避免输出错误证据。
-- `LiveCaptioner` 现在按配置的输入采样率生成 100 ms 工作批次，并把该采样率传给 Whisper 输入转换；此前除 48 kHz 外的输入会沿用错误的固定批次与 Whisper 默认值。
-- `LiveCaptioner` 明确拒绝尚未支持的多声道输入，避免把交错立体声误当单声道转写。
-- `suppress_whisper_progress` 现在会在 `WhisperProcessor` 构造前生效。
-- `LiveCaptioner` 的默认 VAD 帧数现在与 100 ms worker 批次一致（约 300 ms 起音、500 ms 静音结束），默认最大分段也会随输入采样率保持 10 秒；此前默认值按 10 ms 帧解释，短语音可能产生空 final。
+## [0.8.4] - 2026-12-20
 
 ### 新增 / Added
 
+- **MCP 进程内模型缓存 / In-process MCP model caching** (`python/ffvoice/mcp/server.py`) —— 为 `WhisperASR` 与 `Diarizer` 增加线程安全的有界 LRU 缓存（各保留最近 2 个配置）及 `clear_model_cache()`，避免连续调用 MCP 工具时重复从磁盘冷加载模型权重。
+- **MCP 通用音视频格式直连 / Transparent FFmpeg media extraction for MCP** (`python/ffvoice/mcp/_media.py`) —— `transcribe_file` 与 `transcribe_file_with_diarization` 除原生直通 WAV/FLAC 外，现支持直接传入 MP4 / MOV / MKV / WebM / MP3 / M4A / AAC / OGG 等常见音视频文件，通过 `ffmpeg` 自动抽取 16 kHz 单声道临时 WAV 并在结束后清理。
 - `LiveCaptioner.get_samples_received()` / `get_samples_dropped()`（C++ 与 Python）暴露输入环形缓冲区丢样计数。
 - Python 类型桩补齐 `LiveCaptionerConfig`、`LiveCaptioner` 与字幕事件类型。
 - `LiveCaptioner` 将音频采集/VAD 与 Whisper 推理解耦为两个 worker；有界推理队列支持 final 优先、同代旧 partial 抑制，并暴露队列深度、峰值、推理耗时、总丢任务和 final 丢任务指标。
@@ -25,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 新增取消样本/任务计数、最近/最大排队等待时间和 final transcript-ready 延迟。
 - 取消现在接入 whisper.cpp 原生 abort callback，可提前释放在途推理计算；Python buffer 转写会释放 GIL，允许另一线程及时请求取消。
 - macOS CLI 与 Python 构建现在会携带 whisper.cpp Metal shader；Python 包仅在资源存在且用户未显式配置时设置 `GGML_METAL_PATH_RESOURCES`，避免静默回退 CPU。
+
+### 修复 / Fixed
+
+- VAD 分段日志不再用固定 48 kHz 推算时长；对 16 kHz `LiveCaptioner` 等调用方保留准确样本数，避免输出错误证据。
+- `LiveCaptioner` 现在按配置的输入采样率生成 100 ms 工作批次，并把该采样率传给 Whisper 输入转换；此前除 48 kHz 外的输入会沿用错误的固定批次与 Whisper 默认值。
+- `LiveCaptioner` 明确拒绝尚未支持的多声道输入，避免把交错立体声误当单声道转写。
+- `suppress_whisper_progress` 现在会在 `WhisperProcessor` 构造前生效。
+- `LiveCaptioner` 的默认 VAD 帧数现在与 100 ms worker 批次一致（约 300 ms 起音、500 ms 静音结束），默认最大分段也会随输入采样率保持 10 秒；此前默认值按 10 ms 帧解释，短语音可能产生空 final。
 
 ### 已知边界 / Known limitations
 
