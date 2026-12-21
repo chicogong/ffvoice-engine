@@ -115,7 +115,7 @@ ffvoice-engine 是一个**轻量级、高性能的音频处理引擎**，专注�
 - ✅ **说话人分离** - Diarizer 离线 diarization（sherpa-onnx），自动标注"谁在何时说话"
 - ✅ **Agent 集成** - CLI + MCP server，AI agent 可直接调用本地离线语音能力
 
-## 🏗️ 当前状态 (v0.8.4)
+## 🏗️ 当前状态 (v0.8.5)
 
 四个集成层路线图阶段全部交付，已发布到 PyPI（macOS / Linux / Windows，Python 3.10–3.14）；当前处于稳定维护模式。
 
@@ -543,7 +543,7 @@ ffvoice-engine/
 
 **Milestone 1–6** —— 基础录制 → 音频增强(RNNoise) → 离线 ASR(Whisper) → 实时 ASR → 性能优化 → AudioMixer / RingBuffer / 词级时间戳 —— ✅ 全部完成。
 
-**集成层路线图（v0.8.4）：**
+**集成层路线图（v0.8.5）：**
 
 - ✅ **Phase 1 Agent 集成** — CLI 硬化 + MCP server（模型缓存 + FFmpeg 音视频直连），让 AI agent 把 ffvoice 当本地离线语音工具调用
 - 🧪 **Phase 2 滚动字幕流** — LiveCaptioner 支持异步推理队列、final 优先、generation 取消与 `reset()`
@@ -764,7 +764,7 @@ Please follow our [Code of Conduct](CODE_OF_CONDUCT.md) to maintain a welcoming 
 - ✅ **Milestone 4**: 实时语音识别 - 完成
 - ✅ **Milestone 5**: 性能优化与增强 - 完成
 - ✅ **Milestone 6**: 高级功能 (AudioMixer / RingBuffer / 词级时间戳 / JSON 字幕) - 完成
-- ✅ **集成层路线图 (v0.8.4)**: Agent 集成 (CLI + MCP 模型缓存 & FFmpeg 直连) / 实时字幕流 / 说话人分离 - 完成（稳定维护模式）
+- ✅ **集成层路线图 (v0.8.5)**: Agent 集成 (CLI + MCP 模型缓存 & FFmpeg 直连) / 实时字幕流 / 说话人分离 - 完成（稳定维护模式）
 
 详见 [CHANGELOG.md](CHANGELOG.md)
 

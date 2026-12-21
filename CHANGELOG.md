@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.5] - 2026-12-21
+
+### 修复 / Fixed
+
+- **Linux wheel 发布流水线 / Linux wheel release pipeline** (`.github/workflows/release.yml`) —— 将 Linux wheel 构建 runner 从 `ubuntu-latest` 固定为 `ubuntu-24.04`（glibc 2.39），解决 `ubuntu-latest` 升级后 `auditwheel` 报 `manylinux_2_41_x86_64` 符号版本过高导致 wheel 修复失败的问题；同时设置 `fail-fast: false`，避免单平台失败连坐取消其余平台 wheel 构建。
+
 ## [0.8.4] - 2026-12-20
 
 ### 新增 / Added

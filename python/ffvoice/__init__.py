@@ -25,7 +25,7 @@ import os as _os
 import sys as _sys
 from pathlib import Path as _Path
 
-__version__ = "0.8.4"
+__version__ = "0.8.5"
 __author__ = "ffvoice-engine contributors"
 __license__ = "MIT"
 
