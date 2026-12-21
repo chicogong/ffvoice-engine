@@ -781,7 +781,7 @@ Please follow our [Code of Conduct](CODE_OF_CONDUCT.md) to maintain a welcoming 
 - 📖 **文档**: [docs/](docs/)
 - 💬 **讨论**: [GitHub Discussions](https://github.com/chicogong/ffvoice-engine/discussions)
 - 🐛 **Bug 报告**: [GitHub Issues](https://github.com/chicogong/ffvoice-engine/issues)
-- 📧 **联系**: chicogong@tencent.com
+- 🌐 **主页 / 联系**: [chico.aimake.cc](https://chico.aimake.cc)
 
 ---
 

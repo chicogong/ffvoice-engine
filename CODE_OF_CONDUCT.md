@@ -60,10 +60,10 @@ appointed representative at an online or offline event.
 
 ## 执行 / Enforcement
 
-可以通过 chicogong@tencent.com 联系项目团队举报辱骂、骚扰或其他不可接受的行为。所有投诉都将被审查和调查，并将产生被认为必要和适当的回应。项目团队有义务对事件报告者保密。具体执行政策的更多细节可能会单独发布。
+可以通过项目主页（https://chico.aimake.cc）或 GitHub Issues 联系项目团队举报辱骂、骚扰或其他不可接受的行为。所有投诉都将被审查和调查，并将产生被认为必要和适当的回应。项目团队有义务对事件报告者保密。具体执行政策的更多细节可能会单独发布。
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported by contacting the project team at chicogong@tencent.com. All
+reported by contacting the project team via https://chico.aimake.cc or GitHub Issues. All
 complaints will be reviewed and investigated and will result in a response that
 is deemed necessary and appropriate to the circumstances. The project team is
 obligated to maintain confidentiality with regard to the reporter of an incident.
