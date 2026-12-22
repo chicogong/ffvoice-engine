@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 400" width="1120" height="400" role="img" aria-labelledby="title desc">
+  <title id="title">ffvoice MCP Server Workflow for AI Agents</title>
+  <desc id="desc">Diagram showing how Claude Desktop or Claude Code calls ffvoice-mcp locally to extract audio via FFmpeg, run cached Whisper ASR and multilingual speaker diarization, and return structured speaker-labeled JSON without sending audio to the cloud.</desc>
+
+  <defs>
+    <linearGradient id="bgGrad2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <marker id="arrowBlue2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#38BDF8"/>
+    </marker>
+    <marker id="arrowMint2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#34D399"/>
+    </marker>
+  </defs>
+
+  <style>
+    .font-sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .font-mono { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; }
+  </style>
+
+  <!-- Background -->
+  <rect x="0" y="0" width="1120" height="400" rx="16" fill="url(#bgGrad2)"/>
+  <rect x="0.75" y="0.75" width="1118.5" height="398.5" rx="15.5" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="44" class="font-sans" font-size="19" font-weight="700" fill="#F8FAFC">AI Agent Integration · Local MCP Server (stdio)</text>
+  <text x="36" y="65" class="font-sans" font-size="12.5" fill="#94A3B8">Drop MP4 / MOV / MP3 / WAV directly into Claude Desktop or Claude Code — audio never leaves your machine</text>
+
+  <!-- Privacy Badge -->
+  <rect x="894" y="28" width="190" height="30" rx="15" fill="#1E293B" stroke="#38BDF8" stroke-width="1.1"/>
+  <text x="914" y="47" class="font-mono" font-size="11.5" font-weight="600" fill="#7DD3FC">0 KB Audio Uploaded</text>
+
+  <!-- ==================== STEP 1: USER + AI AGENT ==================== -->
+  <rect x="36" y="96" width="290" height="266" rx="12" fill="#131C31" stroke="#334155" stroke-width="1.2"/>
+  <rect x="52" y="112" width="118" height="22" rx="5" fill="#1E3A5F"/>
+  <text x="61" y="127" class="font-mono" font-size="11" font-weight="600" fill="#7DD3FC">CLAUDE / AGENT</text>
+
+  <!-- User prompt bubble -->
+  <rect x="52" y="148" width="258" height="72" rx="8" fill="#0F172A" stroke="#334155" stroke-width="1"/>
+  <text x="64" y="168" class="font-sans" font-size="11.5" font-weight="600" fill="#94A3B8">User Prompt:</text>
+  <text x="64" y="188" class="font-sans" font-size="12.5" fill="#F1F5F9">"Transcribe meeting.mp4 with</text>
+  <text x="64" y="206" class="font-sans" font-size="12.5" fill="#F1F5F9">speaker labels in Chinese."</text>
+
+  <!-- MCP Tool Call box -->
+  <rect x="52" y="234" width="258" height="112" rx="8" fill="#0B1120" stroke="#38BDF8" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="64" y="254" class="font-mono" font-size="11" font-weight="600" fill="#38BDF8">MCP Tool Call (stdio)</text>
+  <text x="64" y="274" class="font-mono" font-size="11" fill="#E2E8F0">transcribe_file_with_diarization(</text>
+  <text x="74" y="292" class="font-mono" font-size="10.8" fill="#94A3B8">path=<tspan fill="#FCD34D">"meeting.mp4"</tspan>,</text>
+  <text x="74" y="309" class="font-mono" font-size="10.8" fill="#94A3B8">language=<tspan fill="#FCD34D">"zh"</tspan>,</text>
+  <text x="74" y="326" class="font-mono" font-size="10.8" fill="#94A3B8">embedding=<tspan fill="#FCD34D">"multilingual"</tspan></text>
+  <text x="64" y="337" class="font-mono" font-size="11" fill="#E2E8F0">)</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="326" y1="229" x2="366" y2="229" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrowBlue2)"/>
+
+  <!-- ==================== STEP 2: LOCAL FFVOICE-MCP ==================== -->
+  <rect x="376" y="96" width="330" height="266" rx="12" fill="#131C31" stroke="#10B981" stroke-width="1.3"/>
+  <rect x="392" y="112" width="144" height="22" rx="5" fill="#064E3B"/>
+  <text x="401" y="127" class="font-mono" font-size="11" font-weight="600" fill="#6EE7B7">LOCAL FFVOICE-MCP</text>
+
+  <!-- Pipeline Step 1 -->
+  <rect x="392" y="148" width="298" height="54" rx="8" fill="#162036" stroke="#334155" stroke-width="1"/>
+  <text x="406" y="170" class="font-sans" font-size="12.5" font-weight="700" fill="#F1F5F9">1. Transparent FFmpeg Extraction</text>
+  <text x="406" y="190" class="font-mono" font-size="11" fill="#94A3B8">meeting.mp4 → 16 kHz mono WAV (auto-clean)</text>
+
+  <!-- Pipeline Step 2 -->
+  <rect x="392" y="214" width="298" height="54" rx="8" fill="#162036" stroke="#334155" stroke-width="1"/>
+  <text x="406" y="236" class="font-sans" font-size="12.5" font-weight="700" fill="#F1F5F9">2. Cached Whisper ASR (whisper.cpp)</text>
+  <text x="406" y="256" class="font-mono" font-size="11" fill="#A5B4FC">In-process LRU cache · instant 2nd call</text>
+
+  <!-- Pipeline Step 3 -->
+  <rect x="392" y="280" width="298" height="66" rx="8" fill="#162036" stroke="#334155" stroke-width="1"/>
+  <text x="406" y="302" class="font-sans" font-size="12.5" font-weight="700" fill="#F1F5F9">3. Speaker Diarization (sherpa-onnx)</text>
+  <text x="406" y="322" class="font-mono" font-size="10.5" fill="#6EE7B7">Multilingual embedding · LRU cached</text>
+  <text x="406" y="338" class="font-mono" font-size="10.5" fill="#94A3B8">Aligns timestamps with speaker_id locally</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="706" y1="229" x2="746" y2="229" stroke="#34D399" stroke-width="2" marker-end="url(#arrowMint2)"/>
+
+  <!-- ==================== STEP 3: STRUCTURED OUTPUT ==================== -->
+  <rect x="756" y="96" width="328" height="266" rx="12" fill="#131C31" stroke="#334155" stroke-width="1.2"/>
+  <rect x="772" y="112" width="154" height="22" rx="5" fill="#312E81"/>
+  <text x="781" y="127" class="font-mono" font-size="11" font-weight="600" fill="#C4B5FD">STRUCTURED RESULT</text>
+
+  <!-- JSON / Transcript Preview -->
+  <rect x="772" y="148" width="296" height="198" rx="8" fill="#0B1120" stroke="#334155" stroke-width="1"/>
+  <text x="786" y="170" class="font-mono" font-size="11" fill="#64748B">{ "segments": [</text>
+
+  <rect x="786" y="182" width="268" height="58" rx="6" fill="#162036"/>
+  <text x="796" y="200" class="font-mono" font-size="11" font-weight="700" fill="#38BDF8">Speaker 0  <tspan fill="#64748B" font-weight="400">[00:00.4 – 00:05.2]</tspan></text>
+  <text x="796" y="220" class="font-sans" font-size="12" fill="#F1F5F9">"Let's review the v0.8.5 release</text>
+  <text x="796" y="234" class="font-sans" font-size="12" fill="#F1F5F9">and ship the Linux wheels today."</text>
+
+  <rect x="786" y="248" width="268" height="58" rx="6" fill="#162036"/>
+  <text x="796" y="266" class="font-mono" font-size="11" font-weight="700" fill="#34D399">Speaker 1  <tspan fill="#64748B" font-weight="400">[00:05.5 – 00:09.8]</tspan></text>
+  <text x="796" y="286" class="font-sans" font-size="12" fill="#F1F5F9">"All 15 wheels passed on CI,</text>
+  <text x="796" y="300" class="font-sans" font-size="12" fill="#F1F5F9">ready to publish to PyPI."</text>
+
+  <text x="786" y="330" class="font-mono" font-size="11" fill="#64748B">], "num_speakers": 2, "words": [...] }</text>
+</svg>

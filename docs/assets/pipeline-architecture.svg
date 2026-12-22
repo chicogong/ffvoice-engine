@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 520" width="1120" height="520" role="img" aria-labelledby="title desc">
+  <title id="title">ffvoice-engine End-to-End Offline Audio Pipeline Architecture</title>
+  <desc id="desc">Architecture diagram showing local audio/video inputs flowing through the C++20 zero-copy pipeline (FFmpeg extraction, PortAudio capture, RNNoise, VAD, whisper.cpp with LRU cache, sherpa-onnx diarization) to CLI, Python SDK, and MCP Server outputs.</desc>
+
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="coreBorder" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.7"/>
+      <stop offset="50%" stop-color="#818CF8" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0.7"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#38BDF8"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#34D399"/>
+    </marker>
+    <marker id="arrowIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#818CF8"/>
+    </marker>
+  </defs>
+
+  <style>
+    .font-sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .font-mono { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; }
+  </style>
+
+  <!-- Canvas Background -->
+  <rect x="0" y="0" width="1120" height="520" rx="16" fill="url(#bgGrad)"/>
+  <rect x="0.75" y="0.75" width="1118.5" height="518.5" rx="15.5" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Subtle Grid Dots -->
+  <g fill="#1E293B" opacity="0.6">
+    <circle cx="40" cy="40" r="1.2"/><circle cx="80" cy="40" r="1.2"/><circle cx="120" cy="40" r="1.2"/>
+    <circle cx="1000" cy="40" r="1.2"/><circle cx="1040" cy="40" r="1.2"/><circle cx="1080" cy="40" r="1.2"/>
+  </g>
+
+  <!-- Header -->
+  <text x="36" y="44" class="font-sans" font-size="20" font-weight="700" fill="#F8FAFC">ffvoice-engine · End-to-End Offline Audio Pipeline</text>
+  <text x="36" y="66" class="font-sans" font-size="13" fill="#94A3B8">Pre-wired C++20 integration layer — zero cloud API, zero glue code, batteries included</text>
+
+  <!-- Top-right Offline Pill -->
+  <rect x="888" y="28" width="196" height="32" rx="16" fill="#064E3B" fill-opacity="0.45" stroke="#10B981" stroke-width="1.2"/>
+  <circle cx="908" cy="44" r="4.5" fill="#34D399"/>
+  <text x="922" y="48.5" class="font-sans" font-size="12" font-weight="600" fill="#6EE7B7">100% On-Device · Offline</text>
+
+  <!-- ==================== COLUMN 1: INPUTS ==================== -->
+  <text x="36" y="106" class="font-mono" font-size="11" font-weight="600" fill="#64748B" letter-spacing="1.2">1. LOCAL INPUTS</text>
+
+  <!-- Input Card 1: Live Mic -->
+  <rect x="36" y="120" width="214" height="128" rx="12" fill="#131C31" stroke="#334155" stroke-width="1.2"/>
+  <rect x="36" y="120" width="4" height="128" rx="2" fill="#38BDF8"/>
+  <text x="54" y="148" class="font-sans" font-size="14" font-weight="700" fill="#F1F5F9">Live Microphone</text>
+  <text x="54" y="168" class="font-mono" font-size="11.5" fill="#38BDF8">PortAudio 19.7+</text>
+  <text x="54" y="192" class="font-sans" font-size="12" fill="#94A3B8">• Low-latency 256-frame capture</text>
+  <text x="54" y="211" class="font-sans" font-size="12" fill="#94A3B8">• Lock-free RingBuffer handoff</text>
+  <text x="54" y="230" class="font-sans" font-size="12" fill="#94A3B8">• Mono / Stereo · 48 kHz</text>
+
+  <!-- Input Card 2: Audio & Video Files -->
+  <rect x="36" y="268" width="214" height="148" rx="12" fill="#131C31" stroke="#334155" stroke-width="1.2"/>
+  <rect x="36" y="268" width="4" height="148" rx="2" fill="#38BDF8"/>
+  <text x="54" y="296" class="font-sans" font-size="14" font-weight="700" fill="#F1F5F9">Audio &amp; Video Files</text>
+  <text x="54" y="316" class="font-mono" font-size="11.5" fill="#38BDF8">Native + FFmpeg Extract</text>
+  <text x="54" y="340" class="font-sans" font-size="12" fill="#94A3B8">• Native: WAV, FLAC</text>
+  <text x="54" y="359" class="font-sans" font-size="12" fill="#94A3B8">• Auto-transcode via FFmpeg:</text>
+  <text x="64" y="377" class="font-mono" font-size="11" fill="#CBD5E1">MP4 · MOV · MKV · WebM</text>
+  <text x="64" y="395" class="font-mono" font-size="11" fill="#CBD5E1">MP3 · M4A · AAC · OGG</text>
+
+  <!-- Arrows: Column 1 -> Column 2 -->
+  <line x1="250" y1="184" x2="294" y2="184" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+  <line x1="250" y1="342" x2="294" y2="342" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- ==================== COLUMN 2: CORE PIPELINE ==================== -->
+  <text x="304" y="106" class="font-mono" font-size="11" font-weight="600" fill="#64748B" letter-spacing="1.2">2. C++20 ZERO-COPY PROCESSING &amp; INFERENCE CORE</text>
+
+  <!-- Core Outer Container -->
+  <rect x="304" y="120" width="484" height="296" rx="14" fill="#0F172A" stroke="url(#coreBorder)" stroke-width="1.5"/>
+
+  <!-- Stage A: Audio Enhancement & VAD -->
+  <rect x="322" y="138" width="214" height="122" rx="10" fill="#162036" stroke="#334155" stroke-width="1"/>
+  <rect x="334" y="150" width="76" height="20" rx="4" fill="#1E3A5F"/>
+  <text x="342" y="164" class="font-mono" font-size="10.5" font-weight="600" fill="#7DD3FC">PREPROCESS</text>
+  <text x="334" y="188" class="font-sans" font-size="13.5" font-weight="700" fill="#F1F5F9">Enhance &amp; Segment</text>
+  <text x="334" y="209" class="font-sans" font-size="11.5" fill="#94A3B8">• High-Pass Filter (80 Hz IIR)</text>
+  <text x="334" y="227" class="font-sans" font-size="11.5" fill="#94A3B8">• RNNoise Neural Denoise</text>
+  <text x="334" y="245" class="font-sans" font-size="11.5" fill="#94A3B8">• RMS Normalize + Adaptive VAD</text>
+
+  <!-- Stage B: Whisper ASR + Cache -->
+  <rect x="556" y="138" width="214" height="122" rx="10" fill="#162036" stroke="#334155" stroke-width="1"/>
+  <rect x="568" y="150" width="84" height="20" rx="4" fill="#312E81"/>
+  <text x="576" y="164" class="font-mono" font-size="10.5" font-weight="600" fill="#C4B5FD">WHISPER ASR</text>
+  <text x="568" y="188" class="font-sans" font-size="13.5" font-weight="700" fill="#F1F5F9">whisper.cpp Engine</text>
+  <text x="568" y="209" class="font-sans" font-size="11.5" fill="#94A3B8">• Tiny / Base / Small / Medium</text>
+  <text x="568" y="227" class="font-sans" font-size="11.5" fill="#94A3B8">• Word-level timestamps</text>
+  <text x="568" y="245" class="font-sans" font-size="11.5" fill="#A5B4FC">• Thread-safe LRU model cache</text>
+
+  <!-- Arrow Stage A -> Stage B -->
+  <line x1="536" y1="199" x2="552" y2="199" stroke="#818CF8" stroke-width="2" marker-end="url(#arrowIndigo)"/>
+
+  <!-- Stage C: Speaker Diarization -->
+  <rect x="322" y="280" width="214" height="118" rx="10" fill="#162036" stroke="#334155" stroke-width="1"/>
+  <rect x="334" y="292" width="88" height="20" rx="4" fill="#064E3B"/>
+  <text x="342" y="306" class="font-mono" font-size="10.5" font-weight="600" fill="#6EE7B7">DIARIZATION</text>
+  <text x="334" y="330" class="font-sans" font-size="13.5" font-weight="700" fill="#F1F5F9">Speaker Separation</text>
+  <text x="334" y="351" class="font-sans" font-size="11.5" fill="#94A3B8">• sherpa-onnx (zero C++ build)</text>
+  <text x="334" y="369" class="font-sans" font-size="11.5" fill="#94A3B8">• EN + Multilingual embeddings</text>
+  <text x="334" y="387" class="font-sans" font-size="11.5" fill="#94A3B8">• Per-segment speaker_id labels</text>
+
+  <!-- Stage D: Output Formats & Live Captions -->
+  <rect x="556" y="280" width="214" height="118" rx="10" fill="#162036" stroke="#334155" stroke-width="1"/>
+  <rect x="568" y="292" width="110" height="20" rx="4" fill="#451A03"/>
+  <text x="576" y="306" class="font-mono" font-size="10.5" font-weight="600" fill="#FCD34D">OUTPUTS / LIVE</text>
+  <text x="568" y="330" class="font-sans" font-size="13.5" font-weight="700" fill="#F1F5F9">Encoders &amp; Subtitles</text>
+  <text x="568" y="351" class="font-sans" font-size="11.5" fill="#94A3B8">• WAV · FLAC (2–3x lossless)</text>
+  <text x="568" y="369" class="font-sans" font-size="11.5" fill="#94A3B8">• TXT · SRT · VTT · JSON</text>
+  <text x="568" y="387" class="font-sans" font-size="11.5" fill="#94A3B8">• LiveCaptioner (partial/final)</text>
+
+  <!-- Vertical connector from Whisper/Preprocess to Diarizer/Outputs -->
+  <line x1="663" y1="260" x2="663" y2="276" stroke="#818CF8" stroke-width="1.8" marker-end="url(#arrowIndigo)"/>
+  <line x1="536" y1="339" x2="552" y2="339" stroke="#34D399" stroke-width="1.8" marker-end="url(#arrowGreen)"/>
+
+  <!-- Arrows: Column 2 -> Column 3 -->
+  <line x1="788" y1="168" x2="834" y2="168" stroke="#34D399" stroke-width="2" marker-end="url(#arrowGreen)"/>
+  <line x1="788" y1="268" x2="834" y2="268" stroke="#34D399" stroke-width="2" marker-end="url(#arrowGreen)"/>
+  <line x1="788" y1="368" x2="834" y2="368" stroke="#34D399" stroke-width="2" marker-end="url(#arrowGreen)"/>
+
+  <!-- ==================== COLUMN 3: INTERFACES ==================== -->
+  <text x="844" y="106" class="font-mono" font-size="11" font-weight="600" fill="#64748B" letter-spacing="1.2">3. DEVELOPER &amp; AGENT SURFACES</text>
+
+  <!-- Output Card 1: MCP Server -->
+  <rect x="844" y="120" width="240" height="92" rx="12" fill="#131C31" stroke="#10B981" stroke-width="1.4"/>
+  <text x="862" y="146" class="font-sans" font-size="14" font-weight="700" fill="#6EE7B7">MCP Server + Agent Skill</text>
+  <text x="862" y="166" class="font-mono" font-size="11.5" fill="#34D399">ffvoice-mcp · 5 Tools</text>
+  <text x="862" y="187" class="font-sans" font-size="11.5" fill="#CBD5E1">Claude Desktop &amp; Claude Code</text>
+  <text x="862" y="203" class="font-sans" font-size="11.5" fill="#94A3B8">ready out of the box</text>
+
+  <!-- Output Card 2: Python SDK -->
+  <rect x="844" y="222" width="240" height="92" rx="12" fill="#131C31" stroke="#334155" stroke-width="1.2"/>
+  <text x="862" y="248" class="font-sans" font-size="14" font-weight="700" fill="#F1F5F9">Python Bindings (PyPI)</text>
+  <text x="862" y="268" class="font-mono" font-size="11.5" fill="#38BDF8">pip install 'ffvoice[mcp]'</text>
+  <text x="862" y="289" class="font-sans" font-size="11.5" fill="#94A3B8">Zero-copy NumPy · 15 wheels</text>
+  <text x="862" y="305" class="font-sans" font-size="11.5" fill="#94A3B8">macOS · Linux · Windows (3.10–3.14)</text>
+
+  <!-- Output Card 3: Native CLI & C++ SDK -->
+  <rect x="844" y="324" width="240" height="92" rx="12" fill="#131C31" stroke="#334155" stroke-width="1.2"/>
+  <text x="862" y="350" class="font-sans" font-size="14" font-weight="700" fill="#F1F5F9">Native CLI &amp; C++20 SDK</text>
+  <text x="862" y="370" class="font-mono" font-size="11.5" fill="#A5B4FC">ffvoice --transcribe --diarize</text>
+  <text x="862" y="391" class="font-sans" font-size="11.5" fill="#94A3B8">Single binary · AudioMixer · CMake</text>
+  <text x="862" y="407" class="font-sans" font-size="11.5" fill="#94A3B8">Embeddable in any C++20 app</text>
+
+  <!-- ==================== FOOTER METRICS BAR ==================== -->
+  <rect x="36" y="442" width="1048" height="48" rx="10" fill="#131C31" stroke="#1E293B" stroke-width="1.2"/>
+  <text x="58" y="471" class="font-mono" font-size="12" fill="#E2E8F0">
+    <tspan fill="#34D399" font-weight="700">✓ 296 C++ + 155 Python Tests</tspan>
+    <tspan fill="#475569">   │   </tspan>
+    <tspan fill="#38BDF8" font-weight="700">✓ 15 Prebuilt Wheels</tspan>
+    <tspan fill="#94A3B8"> (macOS ARM64 · Linux · Windows)</tspan>
+    <tspan fill="#475569">   │   </tspan>
+    <tspan fill="#FCD34D" font-weight="700">✓ MIT License</tspan>
+    <tspan fill="#94A3B8"> · v0.8.5</tspan>
+  </text>
+</svg>
