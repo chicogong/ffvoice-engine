@@ -7,8 +7,8 @@
 ### 1. CI Workflow (`ci.yml`)
 
 **触发条件**: 
-- Push to `master` 或 `develop` 分支
-- Pull Request to `master` 或 `develop` 分支
+- Push to `main` 或 `develop` 分支
+- Pull Request to `main` 或 `develop` 分支
 
 **功能**:
 - 在多个平台（Ubuntu, macOS）和多个 Python 版本（3.9-3.12）上构建和测试
