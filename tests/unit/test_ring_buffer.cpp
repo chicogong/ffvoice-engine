@@ -470,25 +470,25 @@ TEST(RingBufferEdgeCaseTest, WrapAroundBehavior) {
     RingBuffer<int> buffer(capacity);
 
     // Fill buffer
-    for (int i = 0; i < capacity; ++i) {
-        buffer.push(i);
+    for (size_t i = 0; i < capacity; ++i) {
+        buffer.push(static_cast<int>(i));
     }
 
     // Read half
-    for (int i = 0; i < capacity / 2; ++i) {
+    for (size_t i = 0; i < capacity / 2; ++i) {
         int value;
         buffer.pop(value);
     }
 
     // Write more (will wrap around)
-    for (int i = capacity; i < capacity + capacity / 2; ++i) {
-        EXPECT_TRUE(buffer.push(i));
+    for (size_t i = capacity; i < capacity + capacity / 2; ++i) {
+        EXPECT_TRUE(buffer.push(static_cast<int>(i)));
     }
 
     // Should have correct values in order
     std::vector<int> expected;
-    for (int i = capacity / 2; i < capacity + capacity / 2; ++i) {
-        expected.push_back(i);
+    for (size_t i = capacity / 2; i < capacity + capacity / 2; ++i) {
+        expected.push_back(static_cast<int>(i));
     }
 
     std::vector<int> actual;
