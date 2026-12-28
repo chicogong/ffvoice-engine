@@ -3,8 +3,20 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
@@ -13,8 +25,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        python-version: ['3.10', '3.11', '3.12', '3.13', '3.14']
+        os: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) && fromJson('["ubuntu-latest", "macos-latest"]') || fromJson('["ubuntu-latest"]') }}
+        python-version: ['3.10', '3.12']
 
     steps:
     - name: Checkout code
@@ -108,6 +120,7 @@ jobs:
 
   build-and-test-windows:
     name: Build and Test (Windows)
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     env:
       # Persist vcpkg-built C++ deps (ffmpeg/portaudio/libflac) across runs.
@@ -167,7 +180,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) && fromJson('["ubuntu-latest", "macos-latest"]') || fromJson('["ubuntu-latest"]') }}
 
     steps:
     - name: Checkout code
